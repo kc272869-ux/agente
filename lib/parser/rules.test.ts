@@ -61,4 +61,15 @@ describe("parseWithRules", () => {
   it("sin monto → nada", () => {
     expect(parseWithRules("hola qué tal", CATS, TODAY)).toEqual([]);
   });
+
+  it("detecta la tarjeta por nombre o terminación", () => {
+    const cards = [
+      { name: "Nu", bank: "Nu", last4: "4321", kind: "credito" as const },
+      { name: "BBVA Azul", bank: "BBVA", last4: "1111", kind: "debito" as const },
+    ];
+    expect(parseWithRules("uber 89 con la nu", CATS, TODAY, cards)[0]).toMatchObject({ card: "Nu", payment_method: "credito" });
+    expect(parseWithRules("super 500 con bbva", CATS, TODAY, cards)[0]).toMatchObject({ card: "BBVA Azul", payment_method: "debito" });
+    expect(parseWithRules("gasolina 700 tarjeta 4321", CATS, TODAY, cards)[0]).toMatchObject({ card: "Nu" });
+    expect(parseWithRules("tacos 80", CATS, TODAY, cards)[0]).toMatchObject({ card: null, payment_method: "efectivo" });
+  });
 });

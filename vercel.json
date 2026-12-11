@@ -1,10 +1,10 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "schedules": {
-    "supabase-keepalive": {
-      "schedule": "0 15 * * 1",
+    "recordatorios-tarjetas": {
+      "schedule": "0 9 * * *",
       "timezone": "America/Mexico_City",
-      "path": "/api/cron/keepalive",
+      "path": "/api/cron/recordatorios",
       "requestMethod": "GET"
     }
   }

@@ -3,7 +3,7 @@ import type { Category, Expense } from "./types";
 export type CategoryTotal = {
   categoryId: number | null;
   name: string;
-  emoji: string;
+  icon: string;
   total: number;
   budget: number | null;
   count: number;
@@ -21,7 +21,7 @@ export function byCategory(expenses: Expense[], categories: Category[]): Categor
     const cur = map.get(key) ?? {
       categoryId: key,
       name: cat?.name ?? "Sin categoría",
-      emoji: cat?.emoji ?? "❔",
+      icon: cat?.icon ?? "tag",
       total: 0,
       budget: cat?.monthly_budget != null ? Number(cat.monthly_budget) : null,
       count: 0,

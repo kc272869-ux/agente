@@ -13,8 +13,21 @@ export type Category = {
   id: number;
   name: string;
   emoji: string;
+  icon: string;
   monthly_budget: number | null;
   is_default: boolean;
+};
+
+export type Card = {
+  id: number;
+  name: string;
+  bank: string | null;
+  last4: string | null;
+  kind: "credito" | "debito";
+  cut_day: number | null;
+  payment_day: number | null;
+  credit_limit: number | null;
+  color: string;
 };
 
 export type Expense = {
@@ -22,6 +35,7 @@ export type Expense = {
   amount: number;
   currency: string;
   category_id: number | null;
+  card_id: number | null;
   payment_method: PaymentMethod;
   description: string;
   merchant: string | null;
@@ -39,4 +53,5 @@ export type ParsedExpense = {
   description: string;
   merchant: string | null;
   date: string; // YYYY-MM-DD
+  card: string | null; // nombre de tarjeta si se menciona
 };

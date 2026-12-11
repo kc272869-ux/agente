@@ -84,6 +84,11 @@ export function detectCategory(norm: string, categoryNames: string[]): string {
   return best?.name ?? (categoryNames.includes("Otros") ? "Otros" : categoryNames[0] ?? "Otros");
 }
 
+function removeWords(segment: string, card: CardHint): string {
+  const words = new Set([card.name, card.bank, card.last4].filter(Boolean).flatMap((k) => normalize(k!).split(/\s+/)));
+  return segment.split(/\s+/).filter((w) => !words.has(normalize(w))).join(" ");
+}
+
 function cleanDescription(segment: string): string {
   const words = segment
     .replace(AMOUNT_RE, " ")
@@ -101,9 +106,30 @@ function splitSegments(text: string): string[] {
   return [text];
 }
 
-export function parseWithRules(text: string, categoryNames: string[], today: string): ParsedExpense[] {
+export type CardHint = { name: string; bank: string | null; last4: string | null; kind: "credito" | "debito" };
+
+function escapeRe(s: string): string {
+  return s.replace(/[.*+?^$()|[\]\\{}]/g, "\\$&");
+}
+
+/** Busca la tarjeta mencionada por nombre, banco o últimos 4 dígitos. */
+export function detectCard(norm: string, cards: CardHint[]): CardHint | null {
+  for (const c of cards) {
+    const keys = [c.name, c.bank, c.last4].filter(Boolean).map((k) => normalize(k!));
+    if (keys.some((k) => new RegExp(`\\b${escapeRe(k)}\\b`).test(norm))) return c;
+  }
+  return null;
+}
+
+export function parseWithRules(
+  text: string,
+  categoryNames: string[],
+  today: string,
+  cards: CardHint[] = [],
+): ParsedExpense[] {
   const normAll = normalize(text);
-  const globalMethod = detectMethod(normAll) ?? "efectivo";
+  const globalCard = detectCard(normAll, cards);
+  const globalMethod = detectMethod(normAll) ?? globalCard?.kind ?? "efectivo";
   const date = detectDate(normAll, today);
 
   const results: ParsedExpense[] = [];
@@ -111,14 +137,16 @@ export function parseWithRules(text: string, categoryNames: string[], today: str
     const amounts = extractAmounts(seg);
     if (amounts.length === 0) continue;
     const norm = normalize(seg);
-    const description = cleanDescription(seg) || "Gasto";
+    const card = detectCard(norm, cards) ?? globalCard;
+    const description = cleanDescription(card ? removeWords(seg, card) : seg) || "Gasto";
     results.push({
       amount: amounts[0],
       category: detectCategory(norm, categoryNames),
-      payment_method: detectMethod(norm) ?? globalMethod,
+      payment_method: detectMethod(norm) ?? card?.kind ?? globalMethod,
       description,
       merchant: null,
       date,
+      card: card?.name ?? null,
     });
   }
   return results;

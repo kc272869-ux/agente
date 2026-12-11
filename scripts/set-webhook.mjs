@@ -29,6 +29,7 @@ await tg("setMyCommands", {
     { command: "hoy", description: "Gastos de hoy" },
     { command: "semana", description: "Resumen de la semana" },
     { command: "mes", description: "Resumen del mes" },
+    { command: "tarjetas", description: "Cortes y pagos de tarjetas" },
     { command: "presupuesto", description: "Cómo vas vs. presupuestos" },
     { command: "deshacer", description: "Borra el último gasto" },
     { command: "ayuda", description: "Cómo usar el bot" },

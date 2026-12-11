@@ -2,14 +2,10 @@
 
 import { revalidatePath } from "next/cache";
 import { requireAuth } from "@/lib/auth";
-import { deleteExpense, updateExpense } from "@/lib/db";
+import { deleteExpense, getCards, updateExpense } from "@/lib/db";
 import { todayISO } from "@/lib/dates";
 import { ingestText } from "@/lib/ingest";
 import { PAYMENT_METHODS, type PaymentMethod } from "@/lib/types";
-
-function method(v: FormDataEntryValue | null): PaymentMethod {
-  return PAYMENT_METHODS.includes(v as PaymentMethod) ? (v as PaymentMethod) : "efectivo";
-}
 
 /** Captura rápida desde la web, con el mismo parser que el bot. */
 export async function quickAddAction(formData: FormData) {
@@ -18,6 +14,16 @@ export async function quickAddAction(formData: FormData) {
   if (!text) return;
   await ingestText(text, "web");
   revalidatePath("/", "layout");
+}
+
+/** "pago" viene como "m:efectivo" (método) o "c:3" (tarjeta). */
+async function parsePayment(value: string): Promise<{ payment_method: PaymentMethod; card_id: number | null }> {
+  if (value.startsWith("c:")) {
+    const card = (await getCards()).find((c) => c.id === Number(value.slice(2)));
+    if (card) return { payment_method: card.kind, card_id: card.id };
+  }
+  const m = value.slice(2) as PaymentMethod;
+  return { payment_method: PAYMENT_METHODS.includes(m) ? m : "efectivo", card_id: null };
 }
 
 export async function updateExpenseAction(formData: FormData) {
@@ -30,8 +36,8 @@ export async function updateExpenseAction(formData: FormData) {
     amount,
     description: String(formData.get("description") ?? "").trim(),
     category_id: categoryId || null,
-    payment_method: method(formData.get("payment_method")),
-    spent_at: String(formData.get("spent_at") ?? todayISO()),
+    spent_at: String(formData.get("spent_at") || todayISO()),
+    ...(await parsePayment(String(formData.get("pago") ?? "m:efectivo"))),
   });
   revalidatePath("/", "layout");
 }

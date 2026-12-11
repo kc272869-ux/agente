@@ -1,7 +1,7 @@
 import "server-only";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { monthStart, nextMonthStart } from "./dates";
-import type { Category, Expense, ParsedExpense } from "./types";
+import type { Card, Category, Expense, ParsedExpense } from "./types";
 
 let client: SupabaseClient | null = null;
 
@@ -43,13 +43,14 @@ export async function saveMerchantRule(merchant: string, categoryId: number) {
 }
 
 export async function insertExpenses(
-  items: (ParsedExpense & { category_id: number | null })[],
+  items: (ParsedExpense & { category_id: number | null; card_id: number | null })[],
   rawText: string,
   source = "telegram",
 ): Promise<Expense[]> {
   const rows = items.map((e) => ({
     amount: e.amount,
     category_id: e.category_id,
+    card_id: e.card_id,
     payment_method: e.payment_method,
     description: e.description,
     merchant: e.merchant,
@@ -102,12 +103,29 @@ export async function monthTotalForCategory(categoryId: number, anyDateInMonth: 
   return rows.reduce((s, r) => s + Number(r.amount), 0);
 }
 
-export async function upsertCategory(c: { id?: number; name: string; emoji: string; monthly_budget: number | null }) {
-  if (c.id) {
-    check(await db().from("categories").update({ name: c.name, emoji: c.emoji, monthly_budget: c.monthly_budget }).eq("id", c.id));
-  } else {
-    check(await db().from("categories").insert({ name: c.name, emoji: c.emoji, monthly_budget: c.monthly_budget }));
-  }
+export async function upsertCategory(c: { id?: number; name: string; icon: string; monthly_budget: number | null }) {
+  const row = { name: c.name, icon: c.icon, monthly_budget: c.monthly_budget };
+  if (c.id) check(await db().from("categories").update(row).eq("id", c.id));
+  else check(await db().from("categories").insert(row));
+}
+
+export async function getCards(): Promise<Card[]> {
+  return check(await db().from("cards").select("*").order("id"));
+}
+
+export async function upsertCard(c: Omit<Card, "id"> & { id?: number }) {
+  const { id, ...row } = c;
+  if (id) check(await db().from("cards").update(row).eq("id", id));
+  else check(await db().from("cards").insert(row));
+}
+
+export async function deleteCard(id: number) {
+  check(await db().from("cards").delete().eq("id", id));
+}
+
+/** Gastos con tarjeta desde una fecha (para calcular cortes y pagos). */
+export async function cardExpensesSince(from: string): Promise<Expense[]> {
+  return check(await db().from("expenses").select("*").not("card_id", "is", null).gte("spent_at", from));
 }
 
 export async function deleteCategory(id: number) {
