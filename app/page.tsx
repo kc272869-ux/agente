@@ -1,6 +1,8 @@
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import Link from "next/link";
 import { DailyChart } from "@/components/DailyChart";
+import { LeftCard } from "@/components/LeftCard";
+import { computeLeft } from "@/lib/queda";
 import { requireAuth } from "@/lib/auth";
 import { cardStatuses } from "@/lib/bot";
 import { getCategories, spendingBetween } from "@/lib/db";
@@ -21,11 +23,12 @@ export default async function Resumen({ searchParams }: PageProps<"/">) {
   const prev = prevMonthStart(month);
   const isCurrent = month === thisMonth;
 
-  const [expenses, prevExpenses, cats, statuses] = await Promise.all([
+  const [expenses, prevExpenses, cats, statuses, left] = await Promise.all([
     spendingBetween(month, next),
     spendingBetween(prev, month),
     getCategories(),
     isCurrent ? cardStatuses(today) : Promise.resolve([]),
+    isCurrent ? computeLeft(today) : Promise.resolve(null),
   ]);
 
   const total = sum(expenses);
@@ -51,6 +54,8 @@ export default async function Resumen({ searchParams }: PageProps<"/">) {
           </Link>
         )}
       </div>
+
+      {isCurrent && <LeftCard left={left} />}
 
       <Ticket
         monthLabel={monthLabel(month)}

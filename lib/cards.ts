@@ -233,6 +233,28 @@ export function cardStatus(card: Card, expenses: Expense[], today: string): Card
   };
 }
 
+export type StatementDue = { card: Card; cut: string; due: string; amount: number };
+
+/**
+ * Estados de cuenta cuya fecha límite cae en [from, toExclusive): lo que esa tarjeta te cobra en ese rango.
+ * Necesita los gastos de la tarjeta desde ~2 meses antes de `from` (y las compras a MSI).
+ */
+export function statementsDueBetween(card: Card, expenses: Expense[], from: string, toExclusive: string): StatementDue[] {
+  if (card.kind !== "credito" || !card.cut_day || !card.payment_day) return [];
+  const charges = chargesOf(card, expenses);
+  const out: StatementDue[] = [];
+  let cut = lastCut(addDays(from, -62), card.cut_day);
+  for (let i = 0; i < 6; i++, cut = cutAfter(cut, card.cut_day)) {
+    const due = paymentFor(cut, card.payment_day);
+    if (due >= toExclusive) break;
+    if (due < from) continue;
+    const prev = cutBefore(cut, card.cut_day);
+    const amount = charges.filter((c) => c.date > prev && c.date <= cut).reduce((s, c) => s + c.amount, 0);
+    if (amount > 0) out.push({ card, cut, due, amount: Math.round(amount * 100) / 100 });
+  }
+  return out;
+}
+
 /** Desde qué fecha hay que traer gastos normales para calcular todos los estados (las compras a MSI se traen todas). */
 export function cardsLookbackStart(today: string): string {
   return addDays(today, -70);

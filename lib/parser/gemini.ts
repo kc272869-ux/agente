@@ -51,6 +51,7 @@ export async function parseWithGemini(
       "Moneda: pesos mexicanos. '2 mil' = 2000, '1.5k' = 1500.",
       "Método de pago: 'tarjeta' sin especificar = credito; si no se menciona = efectivo.",
       "Si un mensaje tiene varios gastos ('café 45 y pan 30'), devuelve uno por cada gasto.",
+      "Si el mensaje habla de dinero que el usuario RECIBIÓ (le pagaron, cobró, le depositaron, vendió algo), no es un gasto: devuelve la lista vacía.",
       `Categorías disponibles: ${categoryNames.join(", ")}. Si nada encaja usa "Otros".`,
       "Pistas: Oxxo/súper/Walmart → Despensa; restaurantes, café, antojos → Comida; Uber/Didi/gasolina → Transporte; Netflix/Spotify → Suscripciones.",
       `Tarjetas del usuario:\n${cardLines}`,

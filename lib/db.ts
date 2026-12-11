@@ -2,7 +2,7 @@ import "server-only";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { addDays, monthStart, nextMonthStart } from "./dates";
 import { spendingInRange, type SpendItem } from "./spending";
-import type { Card, Category, Expense, ParsedExpense } from "./types";
+import type { Card, Category, Expense, Income, ParsedExpense, Recurrence } from "./types";
 
 let client: SupabaseClient | null = null;
 
@@ -166,6 +166,44 @@ export async function cardExpensesSince(from: string): Promise<Expense[]> {
       .not("card_id", "is", null)
       .or(`spent_at.gte.${from},msi_months.not.is.null`),
   );
+}
+
+// ---------------------------------------------------------------------------
+// Ingresos
+// ---------------------------------------------------------------------------
+
+export async function incomesSince(from: string): Promise<Income[]> {
+  return check(
+    await db()
+      .from("incomes")
+      .select("*")
+      .gte("received_on", from)
+      .order("received_on", { ascending: false })
+      .order("created_at", { ascending: false }),
+  );
+}
+
+export async function insertIncome(i: {
+  amount: number;
+  name: string;
+  received_on: string;
+  recurrence: Recurrence;
+  raw_text?: string | null;
+  source: string;
+}): Promise<Income> {
+  return check(await db().from("incomes").insert(i).select("*").single());
+}
+
+export async function getIncome(id: number): Promise<Income | null> {
+  return check(await db().from("incomes").select("*").eq("id", id).maybeSingle());
+}
+
+export async function updateIncome(id: number, patch: Partial<Omit<Income, "id">>): Promise<Income> {
+  return check(await db().from("incomes").update(patch).eq("id", id).select("*").single());
+}
+
+export async function deleteIncome(id: number) {
+  check(await db().from("incomes").delete().eq("id", id));
 }
 
 export async function deleteCategory(id: number) {

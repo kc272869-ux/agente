@@ -3,7 +3,11 @@ import { cardStatus, cardsLookbackStart, cutDayFor, installmentsOf, isMsi, MSI_O
 import {
   cardExpensesSince,
   deleteExpense,
+  deleteIncome,
   getCards,
+  getIncome,
+  insertIncome,
+  updateIncome,
   getCategories,
   getExpense,
   lastExpense,
@@ -13,7 +17,9 @@ import {
   updateExpense,
 } from "./db";
 import { addDays, formatMoney, monthLabel, monthStart, nextMonthStart, todayISO, weekStart } from "./dates";
+import { detectIncome, type LeftToSpend } from "./income";
 import { ingestText, saveParsed } from "./ingest";
+import { computeLeft } from "./queda";
 import { audioTypeFromPath, checkAudio, checkImage, MAX_AUDIO_SECONDS } from "./media";
 import { readReceipt } from "./parser/receipt";
 import { transcribeAudio } from "./parser/transcribe";
@@ -30,7 +36,18 @@ import {
   type InlineKeyboard,
   type TgUpdate,
 } from "./telegram";
-import { PAYMENT_LABELS, PAYMENT_METHODS, type Card, type Category, type Expense, type PaymentMethod } from "./types";
+import {
+  PAYMENT_LABELS,
+  PAYMENT_METHODS,
+  RECURRENCE_LABELS,
+  RECURRENCES,
+  type Card,
+  type Category,
+  type Expense,
+  type Income,
+  type PaymentMethod,
+  type Recurrence,
+} from "./types";
 
 const HELP = [
   "<b>Agente de gastos</b>",
@@ -42,12 +59,15 @@ const HELP = [
   "<i>café 45 y pan 30</i>",
   "<i>tv 12,000 a 12 msi con la nu</i>",
   "",
+  "Y tus ingresos: <i>me pagaron 9,500</i>, <i>ingreso 9,500 quincena</i>",
+  "",
   "También puedes mandarme una nota de voz o la foto de un ticket (con texto si quieres: <i>con la nu</i>).",
   "",
   "/hoy  gastos de hoy",
   "/semana  resumen de la semana",
   "/mes  resumen del mes",
   "/tarjetas  cortes y pagos",
+  "/queda  cuánto te queda hasta tu próximo ingreso",
   "/presupuesto  cómo vas vs. tus presupuestos",
   "/deshacer  borra el último gasto",
 ].join("\n");
@@ -235,6 +255,8 @@ async function handleCommand(chatId: number, text: string) {
       return sendMessage(chatId, await cardsSummary());
     case "/presupuesto":
       return sendMessage(chatId, await budgetSummary());
+    case "/queda":
+      return sendMessage(chatId, await quedaSummary());
     case "/deshacer": {
       const last = await lastExpense();
       if (!last) return sendMessage(chatId, "No hay gastos para deshacer.");
@@ -333,13 +355,67 @@ async function handlePhoto(chatId: number, msg: NonNullable<TgUpdate["message"]>
 
 async function handleText(chatId: number, text: string, source: "telegram" | "voz" = "telegram") {
   await sendTyping(chatId);
+  // "me pagaron 9,500" es un ingreso, no un gasto.
+  const income = detectIncome(text, todayISO());
+  if (income) {
+    const saved = await insertIncome({ ...income, received_on: income.date, raw_text: text, source });
+    const left = await computeLeft();
+    return sendMessage(chatId, `${incomeLine(saved)}\n\n${left ? leftText(left) : ""}`.trim(), incomeKeyboard(saved));
+  }
   return replySaved(chatId, await ingestText(text, source));
+}
+
+function incomeLine(i: Income): string {
+  const when = i.received_on === todayISO() ? "" : `, ${shortDate(i.received_on)}`;
+  return [
+    `<b>Ingreso: ${formatMoney(Number(i.amount))}</b>  ${escapeHtml(i.name)}`,
+    `${RECURRENCE_LABELS[i.recurrence]}${when}`,
+  ].join("\n");
+}
+
+function incomeKeyboard(i: Income): InlineKeyboard {
+  const options = RECURRENCES.filter((r) => r !== i.recurrence).map((r) => ({
+    text: RECURRENCE_LABELS[r],
+    callback_data: `increc:${i.id}:${r}`,
+  }));
+  return [...pairs(options), [{ text: "Borrar ingreso", callback_data: `incdel:${i.id}` }]];
+}
+
+/** Texto de "cuánto me queda" para el bot. */
+export function leftText(l: LeftToSpend): string {
+  const until =
+    l.period.basis === "recurrente"
+      ? `hasta tu próximo ingreso (${escapeHtml(l.period.nextName ?? "ingreso")}, ${shortDate(l.period.next)})`
+      : "hasta fin de mes";
+  const lines = [
+    l.left >= 0
+      ? `Te quedan <b>${formatMoney(l.left)}</b> ${until}.`
+      : `Vas <b>${formatMoney(-l.left)}</b> abajo ${until}.`,
+  ];
+  if (l.left > 0) lines.push(`Puedes gastar <b>${formatMoney(l.perDay)}</b> al día (${l.days === 1 ? "queda 1 día" : `quedan ${l.days} días`}).`);
+  lines.push("", `Ingresos del periodo: ${formatMoney(l.income)}`, `Gastos: ${formatMoney(l.spent)}`);
+  for (const c of l.cardItems) lines.push(`Pago ${escapeHtml(c.card.name)} (${shortDate(c.due)}): ${formatMoney(c.amount)}`);
+  if (l.creditInPeriod > 0) {
+    lines.push(`Con crédito llevas ${formatMoney(l.creditInPeriod)}; cuenta cuando venza el pago de la tarjeta.`);
+  }
+  return lines.join("\n");
+}
+
+async function quedaSummary(): Promise<string> {
+  const left = await computeLeft();
+  if (!left) {
+    return "Aún no tienes ingresos registrados. Escríbeme uno así: <i>me pagaron 9,500</i> o <i>ingreso 9,500 quincena</i>";
+  }
+  return leftText(left);
 }
 
 /** Responde con cada gasto guardado, sus botones y el aviso de presupuesto. */
 async function replySaved(chatId: number, { saved, cats, cards, askMsi }: Awaited<ReturnType<typeof saveParsed>>) {
   if (saved.length === 0) {
-    return sendMessage(chatId, "No encontré ningún gasto en tu mensaje. Por ejemplo: <i>gasté 150 en tacos en efectivo</i>");
+    return sendMessage(
+      chatId,
+      "No encontré ningún gasto en tu mensaje. Por ejemplo: <i>gasté 150 en tacos en efectivo</i>\nSi es un ingreso: <i>me pagaron 500</i>",
+    );
   }
   for (const e of saved) {
     if (askMsi.includes(e.id)) {
@@ -352,6 +428,29 @@ async function replySaved(chatId: number, { saved, cats, cards, askMsi }: Awaite
   }
 }
 
+async function handleIncomeCallback(cbId: string, chatId: number, messageId: number, action: string, id: number, arg?: string) {
+  const income = await getIncome(id);
+  if (!income) {
+    await editMessage(chatId, messageId, "Este ingreso ya no existe.");
+    return answerCallback(cbId);
+  }
+  if (action === "incdel") {
+    await deleteIncome(id);
+    await editMessage(chatId, messageId, `<s>${formatMoney(Number(income.amount))}  ${escapeHtml(income.name)}</s>\nIngreso borrado`);
+    return answerCallback(cbId);
+  }
+  if (action === "increc" && RECURRENCES.includes(arg as Recurrence)) {
+    const rec = arg as Recurrence;
+    // Al volverlo quincenal, el nombre genérico pasa a "Quincena".
+    const name = rec === "quincenal" && income.name === "Ingreso" ? "Quincena" : income.name;
+    const updated = await updateIncome(id, { recurrence: rec, name });
+    const left = await computeLeft();
+    await editMessage(chatId, messageId, `${incomeLine(updated)}\n\n${left ? leftText(left) : ""}`.trim(), incomeKeyboard(updated));
+    return answerCallback(cbId, RECURRENCE_LABELS[rec]);
+  }
+  return answerCallback(cbId);
+}
+
 async function handleCallback(cb: NonNullable<TgUpdate["callback_query"]>) {
   const chatId = cb.message?.chat.id;
   const messageId = cb.message?.message_id;
@@ -359,6 +458,7 @@ async function handleCallback(cb: NonNullable<TgUpdate["callback_query"]>) {
 
   const [action, idStr, arg] = cb.data.split(":");
   const id = Number(idStr);
+  if (action.startsWith("inc")) return handleIncomeCallback(cb.id, chatId, messageId, action, id, arg);
   const expense = await getExpense(id);
   if (!expense) {
     await editMessage(chatId, messageId, "Este gasto ya no existe.");

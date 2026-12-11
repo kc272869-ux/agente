@@ -22,6 +22,13 @@ Telegram ──webhook──► /api/telegram (Next.js en Vercel)
 - **Web**: resumen mensual (total, comparación con el mes anterior, gasto por día, categorías con presupuesto),
   tabla editable con filtros, exportación a CSV, captura rápida y presupuestos por categoría.
 
+### Ingresos y "cuánto me queda"
+"me pagaron 9,500" o "ingreso 9,500 quincena" se guardan en `incomes` (migración 004), uno por ingreso.
+Cada ingreso puede ser único, semanal, quincenal (15 y último) o mensual. El periodo va del último pago
+recurrente al siguiente; si solo hay ingresos sueltos, es el mes. Queda = ingresos del periodo − gastos sin
+crédito del periodo − pagos de tarjeta que vencen antes del próximo ingreso (las compras con crédito cuentan
+cuando vence su pago, para no restarlas dos veces). En Resumen y con `/queda`.
+
 ### Meses sin intereses
 "TV 12,000 a 12 MSI con la nu" guarda **un** gasto por $12,000 con `msi_months = 12`. En resúmenes, categorías,
 presupuestos y CSV no cuenta el total el día de la compra: cuenta $1,000 en cada corte de la tarjeta, empezando

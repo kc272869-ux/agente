@@ -47,6 +47,27 @@ export type Expense = {
   msi_months: number | null;
 };
 
+export const RECURRENCES = ["unica", "semanal", "quincenal", "mensual"] as const;
+export type Recurrence = (typeof RECURRENCES)[number];
+
+export const RECURRENCE_LABELS: Record<Recurrence, string> = {
+  unica: "Una vez",
+  semanal: "Cada semana",
+  quincenal: "Cada quincena",
+  mensual: "Cada mes",
+};
+
+export type Income = {
+  id: number;
+  amount: number;
+  name: string;
+  received_on: string; // YYYY-MM-DD
+  recurrence: Recurrence;
+  raw_text: string | null;
+  source: string;
+  created_at: string;
+};
+
 /** Resultado del parser, antes de resolver la categoría a un id. */
 export type ParsedExpense = {
   amount: number;
