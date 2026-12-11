@@ -2,7 +2,8 @@ import "server-only";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { addDays, monthStart, nextMonthStart } from "./dates";
 import { spendingInRange, type SpendItem } from "./spending";
-import type { Card, CardPayment, Category, Expense, Income, ParsedExpense, Recurrence, Subscription } from "./types";
+import { adjustmentAsCharge } from "./cards";
+import type { Card, CardAdjustment, CardPayment, Category, Expense, Income, ParsedExpense, Recurrence, Subscription } from "./types";
 
 let client: SupabaseClient | null = null;
 
@@ -157,15 +158,39 @@ export async function deleteCard(id: number) {
   check(await db().from("cards").delete().eq("id", id));
 }
 
-/** Gastos con tarjeta desde una fecha, más todas las compras a MSI (para calcular cortes y pagos). */
+/**
+ * Cargos de tarjeta desde una fecha (para calcular cortes, deuda y pagos; NO para resúmenes de gasto):
+ * gastos con tarjeta, todas las compras a MSI y los ajustes de saldo (como cargos con source "ajuste").
+ */
 export async function cardExpensesSince(from: string): Promise<Expense[]> {
-  return check(
-    await db()
+  const [expenses, adjustments] = await Promise.all([
+    db()
       .from("expenses")
       .select("*")
       .not("card_id", "is", null)
-      .or(`spent_at.gte.${from},msi_months.not.is.null`),
+      .or(`spent_at.gte.${from},msi_months.not.is.null`)
+      .then(check<Expense[]>),
+    cardAdjustmentsSince(from),
+  ]);
+  return [...expenses, ...adjustments.map(adjustmentAsCharge)];
+}
+
+// ---------------------------------------------------------------------------
+// Ajustes de saldo de tarjetas
+// ---------------------------------------------------------------------------
+
+export async function cardAdjustmentsSince(from: string): Promise<CardAdjustment[]> {
+  return check(
+    await db().from("card_adjustments").select("*").gte("dated_on", from).order("dated_on", { ascending: false }),
   );
+}
+
+export async function insertCardAdjustments(rows: { card_id: number; amount: number; dated_on: string }[]) {
+  if (rows.length) check(await db().from("card_adjustments").insert(rows));
+}
+
+export async function deleteCardAdjustment(id: number) {
+  check(await db().from("card_adjustments").delete().eq("id", id));
 }
 
 // ---------------------------------------------------------------------------

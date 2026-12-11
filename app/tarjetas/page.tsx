@@ -1,4 +1,4 @@
-import { Trash2 } from "lucide-react";
+import { ChevronDown, Trash2 } from "lucide-react";
 import { revalidatePath } from "next/cache";
 import { MsiList } from "@/components/MsiList";
 import { CardCycle } from "@/components/wallet/CardCycle";
@@ -6,18 +6,20 @@ import { CARD_COLORS, CardEditor } from "@/components/wallet/CardEditor";
 import { CardFace, type CardTag } from "@/components/wallet/CardFace";
 import { Wallet, type WalletItem } from "@/components/wallet/Wallet";
 import { requireAuth } from "@/lib/auth";
-import { cardStatus, cardsLookbackStart, type CardStatus } from "@/lib/cards";
+import { ADJUST_SOURCE, balanceAdjustments, cardStatus, cardsLookbackStart, type CardStatus } from "@/lib/cards";
 import {
   cardExpensesSince,
   cardPaymentsSince,
   deleteCard,
+  deleteCardAdjustment,
   deleteCardPayment,
   getCards,
+  insertCardAdjustments,
   insertCardPayment,
   upsertCard,
 } from "@/lib/db";
 import { formatMoney, todayISO } from "@/lib/dates";
-import type { Card, CardPayment } from "@/lib/types";
+import type { Card, CardPayment, Expense } from "@/lib/types";
 
 const MONTHS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
 const shortDate = (iso: string) => `${Number(iso.slice(8))} ${MONTHS[Number(iso.slice(5, 7)) - 1]}`;
@@ -152,7 +154,109 @@ function PaymentsPanel({ status, payments, today }: { status: CardStatus; paymen
   );
 }
 
-function CardDetail({ card, status, payments, today }: { card: Card; status: CardStatus | null; payments: CardPayment[]; today: string }) {
+async function adjustBalance(formData: FormData) {
+  "use server";
+  await requireAuth();
+  const cardId = Number(formData.get("card_id"));
+  const total = Number(formData.get("total"));
+  const rawStatement = String(formData.get("statement") ?? "").trim();
+  const statement = rawStatement === "" ? null : Number(rawStatement);
+  if (!cardId || !Number.isFinite(total) || total < 0 || total >= 10_000_000) return;
+  if (statement != null && (!Number.isFinite(statement) || statement < 0)) return;
+
+  const today = todayISO();
+  const lookback = cardsLookbackStart(today);
+  const [cards, expenses, payments] = await Promise.all([getCards(), cardExpensesSince(lookback), cardPaymentsSince(lookback)]);
+  const card = cards.find((c) => c.id === cardId);
+  const status = card && card.kind === "credito" ? cardStatus(card, expenses, today, payments) : null;
+  if (!status) return;
+  const rows = balanceAdjustments(status, today, Math.round(total * 100) / 100, statement == null ? null : Math.round(statement * 100) / 100);
+  await insertCardAdjustments(rows.map((r) => ({ ...r, card_id: cardId })));
+  revalidatePath("/", "layout");
+}
+
+async function removeAdjustment(formData: FormData) {
+  "use server";
+  await requireAuth();
+  const id = Number(formData.get("id"));
+  if (id) await deleteCardAdjustment(id);
+  revalidatePath("/", "layout");
+}
+
+/** Para que la deuda coincida con la del banco: lo que ya debías antes de usar la app, o una corrección. */
+function BalancePanel({ status, adjustments }: { status: CardStatus; adjustments: Expense[] }) {
+  const msiPending = status.msiActive.reduce((s, p) => s + p.remainingAmount, 0);
+  const current = Math.round((status.debt - msiPending) * 100) / 100;
+  const st = status.statement;
+  const fresh = status.debt === 0 && adjustments.length === 0;
+  return (
+    <details className="panel" open={fresh}>
+      <summary className="flex min-h-11 cursor-pointer items-center justify-between gap-3 px-4 py-2">
+        <span>
+          <span className="block text-sm font-semibold">{fresh ? "¿Ya debes algo en esta tarjeta?" : "Ajustar a lo que dice mi banco"}</span>
+          <span className="block text-xs text-ink-2">
+            {fresh ? "Pon lo que debes hoy y empiezo a contar desde ahí." : "Si tu deuda aquí no coincide con la de tu app del banco."}
+          </span>
+        </span>
+        <ChevronDown size={18} className="shrink-0 text-ink-2" aria-hidden />
+      </summary>
+      <form action={adjustBalance} className="grid gap-3 border-t border-line p-4">
+        <input type="hidden" name="card_id" value={status.card.id} />
+        <label className="flex flex-col gap-1 text-sm">
+          <span className="text-ink-2">Deuda total hoy</span>
+          <input name="total" type="number" inputMode="decimal" min="0" step="0.01" defaultValue={current || ""} placeholder="0.00" required className="field" />
+          <span className="text-xs text-ink-2">Sin contar lo que falta de compras a meses sin intereses que registraste aquí.</span>
+        </label>
+        {st && (
+          <label className="flex flex-col gap-1 text-sm">
+            <span className="text-ink-2">
+              De eso, lo que falta pagar del corte del {shortDate(st.cut)} {st.overdue ? "(ya venció)" : `(vence el ${shortDate(st.due)})`}
+            </span>
+            <input name="statement" type="number" inputMode="decimal" min="0" step="0.01" defaultValue={st.remaining || ""} placeholder="0.00" className="field" />
+            <span className="text-xs text-ink-2">Es el pago para no generar intereses. Lo demás se paga en el siguiente corte.</span>
+          </label>
+        )}
+        <button className="btn">Guardar deuda</button>
+        <p className="text-xs text-ink-2">No cuenta como gasto: solo corrige lo que debes en la tarjeta.</p>
+      </form>
+      {adjustments.length > 0 && (
+        <ul className="divide-y divide-line border-t border-line">
+          {adjustments.map((a) => (
+            <li key={a.id} className="flex items-center gap-3 px-4 py-1">
+              <span className="flex-1 text-sm">
+                <span className="text-ink-2">Ajuste del {shortDate(a.spent_at)}: </span>
+                <span className="tabular font-medium">
+                  {Number(a.amount) > 0 ? "+" : "−"}
+                  {formatMoney(Math.abs(Number(a.amount)))}
+                </span>
+              </span>
+              <form action={removeAdjustment}>
+                <input type="hidden" name="id" value={-a.id} />
+                <button className="grid min-h-11 min-w-11 place-items-center text-ink-2" aria-label={`Borrar ajuste del ${shortDate(a.spent_at)}`}>
+                  <Trash2 size={18} aria-hidden />
+                </button>
+              </form>
+            </li>
+          ))}
+        </ul>
+      )}
+    </details>
+  );
+}
+
+function CardDetail({
+  card,
+  status,
+  payments,
+  adjustments,
+  today,
+}: {
+  card: Card;
+  status: CardStatus | null;
+  payments: CardPayment[];
+  adjustments: Expense[];
+  today: string;
+}) {
   if (card.kind === "debito") {
     return (
       <p className="panel p-4 text-sm text-ink-2">
@@ -169,9 +273,12 @@ function CardDetail({ card, status, payments, today }: { card: Card; status: Car
   }
   return (
     <>
+      {/* Tarjeta recién agregada: lo primero es decir cuánto debes ya. */}
+      {status.debt === 0 && adjustments.length === 0 && <BalancePanel status={status} adjustments={adjustments} />}
       <CardCycle status={status} />
       <PaymentsPanel status={status} payments={payments} today={today} />
       <MsiList status={status} />
+      {!(status.debt === 0 && adjustments.length === 0) && <BalancePanel status={status} adjustments={adjustments} />}
     </>
   );
 }
@@ -239,7 +346,13 @@ export default async function TarjetasPage() {
         />
       ),
       detail: (
-        <CardDetail card={card} status={status} payments={payments.filter((p) => p.card_id === card.id)} today={today} />
+        <CardDetail
+          card={card}
+          status={status}
+          payments={payments.filter((p) => p.card_id === card.id)}
+          adjustments={expenses.filter((e) => e.card_id === card.id && e.source === ADJUST_SOURCE)}
+          today={today}
+        />
       ),
       editor: <CardEditor card={card} save={saveCard} remove={removeCard} />,
     };

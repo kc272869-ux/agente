@@ -79,6 +79,15 @@ export type CardPayment = {
   created_at: string;
 };
 
+/** Ajuste de saldo de una tarjeta (lo que ya debías, o una corrección). No es un gasto. */
+export type CardAdjustment = {
+  id: number;
+  card_id: number;
+  amount: number;
+  dated_on: string; // YYYY-MM-DD
+  created_at: string;
+};
+
 export type SubscriptionStatus = "confirmada" | "descartada";
 
 /** Una suscripción que el usuario confirmó o descartó. Las candidatas se detectan al vuelo. */

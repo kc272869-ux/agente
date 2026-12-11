@@ -37,6 +37,11 @@ diarios callan los estados ya pagados. Deuda aprox. = estado del último corte +
 desde el corte + lo que falta por cargar de MSI; con ella se calcula el uso de línea. "pagué 300 de uber con
 la nu" sigue siendo un gasto: pagar CON la tarjeta no es pagarle A la tarjeta (`lib/cardPayments.ts`).
 
+En cada tarjeta de crédito, "Ajustar a lo que dice mi banco" guarda en `card_adjustments` (migración 007) la
+diferencia entre la deuda de la app y la del banco: una parte en el día del último corte (lo que falta del
+estado de cuenta) y otra hoy (ciclo actual). Los ajustes entran solo a los cálculos de tarjeta
+(`cardExpensesSince` + `balanceAdjustments`), nunca a los resúmenes de gasto.
+
 ### Suscripciones
 `lib/subscriptions.ts` las detecta sin IA en los últimos ~200 días de gastos (sin MSI): mismo comercio o
 descripción, monto parecido (±10%), día parecido (±5) en 2 o más meses seguidos, y una sola vez por mes

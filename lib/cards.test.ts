@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  adjustmentAsCharge,
+  balanceAdjustments,
   cardStatus,
   cutClosing,
   installmentAmounts,
@@ -49,7 +51,7 @@ describe("ciclos de tarjeta", () => {
       "2026-12-10",
     )!;
     expect(s.statement).toEqual({
-      amount: 1500, msi: 0, cut: "2026-12-05", due: "2026-12-25", daysToDue: 15,
+      amount: 1500, msi: 0, adjust: 0, cut: "2026-12-05", due: "2026-12-25", daysToDue: 15,
       paid: 0, remaining: 1500, state: "pendiente", overdue: false,
     });
     expect(s.cycleSpent).toBe(300);
@@ -194,6 +196,69 @@ describe("pagos a la tarjeta", () => {
     expect(payState(100, 0)).toBe("pendiente");
     expect(payState(100, 50)).toBe("parcial");
     expect(payState(100, 120)).toBe("pagado");
+  });
+});
+
+describe("ajustar la deuda a lo que dice el banco", () => {
+  const adj = (dated_on: string, amount: number, id = 1) =>
+    adjustmentAsCharge({ id, card_id: 1, amount, dated_on, created_at: "" });
+  const pay = (paid_on: string, amount: number) => ({ card_id: 1, amount, paid_on });
+  const today = "2026-12-10"; // último corte 5 dic, vence 25 dic
+
+  it("sin gastos registrados: reparte entre el estado de cuenta y el ciclo", () => {
+    const s0 = cardStatus(card, [], today)!;
+    const rows = balanceAdjustments(s0, today, 8000, 3000);
+    expect(rows).toEqual([
+      { dated_on: "2026-12-05", amount: 3000 },
+      { dated_on: "2026-12-10", amount: 5000 },
+    ]);
+    const s1 = cardStatus(card, rows.map((r, i) => adj(r.dated_on, r.amount, i + 1)), today)!;
+    expect(s1.debt).toBe(8000);
+    expect(s1.statement).toMatchObject({ amount: 3000, remaining: 3000, adjust: 3000, state: "pendiente" });
+    expect(s1.cycleAdjust).toBe(5000);
+  });
+
+  it("con gastos registrados solo agrega la diferencia, y puede restar", () => {
+    const exps = [exp("2026-11-20", 1000), exp("2026-12-07", 300)];
+    const s0 = cardStatus(card, exps, today)!; // estado 1,000; ciclo 300
+    expect(balanceAdjustments(s0, today, 2000, 1200)).toEqual([
+      { dated_on: "2026-12-05", amount: 200 },
+      { dated_on: "2026-12-10", amount: 500 },
+    ]);
+    // Registraste de más: la app dice 1,300 y el banco 1,000, todo del estado.
+    const rows = balanceAdjustments(s0, today, 1000, 1000);
+    const s1 = cardStatus(card, [...exps, ...rows.map((r, i) => adj(r.dated_on, r.amount, i + 1))], today)!;
+    expect(s1.debt).toBe(1000);
+    expect(s1.statement?.remaining).toBe(1000);
+  });
+
+  it("sin decir el estado de cuenta, lo deja como está", () => {
+    const s0 = cardStatus(card, [exp("2026-11-20", 1000)], today)!;
+    expect(balanceAdjustments(s0, today, 4000, null)).toEqual([{ dated_on: "2026-12-10", amount: 3000 }]);
+  });
+
+  it("respeta los pagos ya registrados", () => {
+    const exps = [exp("2026-11-20", 1000)];
+    const payments = [pay("2026-12-08", 400)];
+    const s0 = cardStatus(card, exps, today, payments)!; // faltan 600
+    const rows = balanceAdjustments(s0, today, 900, 900);
+    const s1 = cardStatus(card, [...exps, ...rows.map((r, i) => adj(r.dated_on, r.amount, i + 1))], today, payments)!;
+    expect(s1.statement).toMatchObject({ remaining: 900, state: "parcial" });
+    expect(s1.debt).toBe(900);
+  });
+
+  it("si ya venció y estaba pagado, todo va al ciclo actual", () => {
+    const s0 = cardStatus(card, [exp("2026-11-20", 1000)], "2026-12-28", [pay("2026-12-20", 1000)])!;
+    expect(s0.statement).toBeNull();
+    expect(balanceAdjustments(s0, "2026-12-28", 2500, 2500)).toEqual([{ dated_on: "2026-12-28", amount: 2500 }]);
+  });
+
+  it("deuda en cero borra lo pendiente", () => {
+    const exps = [exp("2026-11-20", 1000), exp("2026-12-07", 300)];
+    const rows = balanceAdjustments(cardStatus(card, exps, today)!, today, 0, null);
+    const s1 = cardStatus(card, [...exps, ...rows.map((r, i) => adj(r.dated_on, r.amount, i + 1))], today)!;
+    expect(s1.debt).toBe(0);
+    expect(s1.statement?.state).toBe("pagado");
   });
 });
 

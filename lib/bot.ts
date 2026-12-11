@@ -252,7 +252,11 @@ export function cardBlock(s: CardStatus): string {
   } else if (s.statement) {
     lines.push(`Nada que pagar de este corte`);
   }
-  lines.push(`Desde el corte: ${formatMoney(s.cycleSpent)}. Próximo corte ${shortDate(s.nextCut)} (${inDays(s.daysToCut)})`);
+  if (s.statement && s.statement.adjust > 0 && s.statement.state !== "pagado") {
+    lines.push(`Incluye ${formatMoney(s.statement.adjust)} que ya debías`);
+  }
+  lines.push(`Gastado desde el corte: ${formatMoney(s.cycleSpent - s.cycleAdjust)}. Próximo corte ${shortDate(s.nextCut)} (${inDays(s.daysToCut)})`);
+  if (s.cycleAdjust > 0) lines.push(`Más ${formatMoney(s.cycleAdjust)} que ya debías`);
   if (s.msiNextCut > 0) lines.push(`Ese corte trae ${formatMoney(s.msiNextCut)} de MSI`);
   for (const p of s.msiActive) {
     lines.push(

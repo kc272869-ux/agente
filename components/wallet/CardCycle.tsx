@@ -55,6 +55,11 @@ export function CardCycle({ status: s }: { status: CardStatus }) {
               Incluye <span className="tabular">{formatMoney(due.msi)}</span> de MSI
             </p>
           )}
+          {due.adjust > 0 && due.state !== "pagado" && (
+            <p className="text-sm text-ink-2">
+              Incluye <span className="tabular">{formatMoney(due.adjust)}</span> que ya debías
+            </p>
+          )}
         </div>
       ) : (
         <p className="text-sm text-ink-2">Sin pago pendiente de este corte. Siguiente pago el {short(s.nextDue)}.</p>
@@ -62,9 +67,15 @@ export function CardCycle({ status: s }: { status: CardStatus }) {
 
       <div>
         <div className="flex justify-between text-sm">
-          <span className="text-ink-2">Desde el corte</span>
-          <span className="tabular font-medium">{formatMoney(s.cycleSpent)}</span>
+          <span className="text-ink-2">Gastado desde el corte</span>
+          <span className="tabular font-medium">{formatMoney(s.cycleSpent - s.cycleAdjust)}</span>
         </div>
+        {s.cycleAdjust !== 0 && (
+          <div className="flex justify-between text-sm">
+            <span className="text-ink-2">{s.cycleAdjust > 0 ? "Saldo que ya debías" : "Corrección de saldo"}</span>
+            <span className="tabular font-medium">{formatMoney(s.cycleAdjust)}</span>
+          </div>
+        )}
         <div className="mt-2 h-1.5 rounded-full bg-track">
           <div className="h-full rounded-full bg-accent" style={{ width: `${s.cycleProgress * 100}%` }} />
         </div>

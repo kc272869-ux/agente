@@ -32,7 +32,7 @@ export async function GET(req: Request) {
     }
     if (st && st.cut === today) {
       notes.push(
-        `<b>Hoy cortó ${name}</b>. Este periodo gastaste ${formatMoney(st.amount)}; págalo antes del ${shortDate(st.due)}.`,
+        `<b>Hoy cortó ${name}</b>. Tu estado de cuenta es de ${formatMoney(st.amount)}; págalo antes del ${shortDate(st.due)}.`,
       );
     }
   }

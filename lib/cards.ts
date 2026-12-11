@@ -1,5 +1,5 @@
 import { addDays } from "./dates";
-import type { Card, CardPayment, Expense } from "./types";
+import type { Card, CardAdjustment, CardPayment, Expense } from "./types";
 
 /** Lógica de ciclos de tarjeta de crédito. Fechas en YYYY-MM-DD. */
 
@@ -146,7 +146,29 @@ export function msiPlan(e: Expense, cutDay: number | null, today: string): MsiPl
 // Estado de la tarjeta
 // ---------------------------------------------------------------------------
 
-type Charge = { date: string; amount: number; msi: boolean };
+type Charge = { date: string; amount: number; msi: boolean; adj: boolean };
+
+/** `source` de los ajustes de saldo cuando se mezclan con los gastos de la tarjeta. */
+export const ADJUST_SOURCE = "ajuste";
+
+/** Un ajuste de saldo como cargo de la tarjeta (solo para cálculos de tarjeta, nunca para resúmenes de gasto). */
+export function adjustmentAsCharge(a: CardAdjustment): Expense {
+  return {
+    id: -a.id,
+    amount: Number(a.amount),
+    currency: "MXN",
+    category_id: null,
+    card_id: a.card_id,
+    payment_method: "credito",
+    description: "Ajuste de saldo",
+    merchant: null,
+    spent_at: a.dated_on,
+    raw_text: null,
+    source: ADJUST_SOURCE,
+    created_at: a.created_at,
+    msi_months: null,
+  };
+}
 
 /** Cargos reales de la tarjeta: gastos normales el día de la compra y mensualidades MSI en cada corte. */
 function chargesOf(card: Card, expenses: Expense[]): Charge[] {
@@ -154,8 +176,8 @@ function chargesOf(card: Card, expenses: Expense[]): Charge[] {
     .filter((e) => e.card_id === card.id)
     .flatMap((e): Charge[] =>
       isMsi(e)
-        ? installmentsOf(e, card.cut_day).map((i) => ({ date: i.date, amount: i.amount, msi: true }))
-        : [{ date: e.spent_at, amount: Number(e.amount), msi: false }],
+        ? installmentsOf(e, card.cut_day).map((i) => ({ date: i.date, amount: i.amount, msi: true, adj: false }))
+        : [{ date: e.spent_at, amount: Number(e.amount), msi: false, adj: e.source === ADJUST_SOURCE }],
     );
 }
 
@@ -194,6 +216,8 @@ export type StatementInfo = {
   amount: number;
   /** Parte de mensualidades MSI. */
   msi: number;
+  /** Parte que viene de ajustes de saldo (lo que ya debías). */
+  adjust: number;
   cut: string;
   due: string;
   /** Negativo si la fecha límite ya pasó. */
@@ -209,8 +233,14 @@ export type StatementInfo = {
 
 export type CardStatus = {
   card: Card;
-  /** Lo gastado desde el último corte (aún no te lo cobran). */
+  /** Lo gastado desde el último corte (aún no te lo cobran). Incluye ajustes de saldo del ciclo. */
   cycleSpent: number;
+  /** Parte de `cycleSpent` que viene de ajustes de saldo. */
+  cycleAdjust: number;
+  /** Fecha del último corte. */
+  lastCut: string;
+  /** Monto del estado de cuenta del último corte (aunque ya no se muestre). */
+  lastAmount: number;
   cycleStart: string; // día siguiente al último corte
   nextCut: string;
   daysToCut: number;
@@ -251,9 +281,9 @@ export function cardStatus(
 ): CardStatus | null {
   if (!card.cut_day || !card.payment_day) return null;
   const charges = chargesOf(card, expenses);
-  const total = (from: string, toInclusive: string, onlyMsi = false) =>
+  const total = (from: string, toInclusive: string, only?: "msi" | "adj") =>
     charges
-      .filter((c) => c.date > from && c.date <= toInclusive && (!onlyMsi || c.msi))
+      .filter((c) => c.date > from && c.date <= toInclusive && (!only || c[only]))
       .reduce((s, c) => s + c.amount, 0);
 
   const last = lastCut(today, card.cut_day);
@@ -272,7 +302,8 @@ export function cardStatus(
     dueLast >= today || overdue
       ? {
           amount: lastAmount,
-          msi: total(prev, last, true),
+          msi: total(prev, last, "msi"),
+          adjust: round2(total(prev, last, "adj")),
           cut: last,
           due: dueLast,
           daysToDue: daysBetween(today, dueLast),
@@ -297,6 +328,9 @@ export function cardStatus(
   return {
     card,
     cycleSpent,
+    cycleAdjust: round2(total(last, today, "adj")),
+    lastCut: last,
+    lastAmount,
     cycleStart: addDays(last, 1),
     nextCut: next,
     daysToCut: daysBetween(today, next),
@@ -304,7 +338,7 @@ export function cardStatus(
     nextDue,
     daysToNextDue: daysBetween(today, nextDue),
     cycleDue: dueNext,
-    msiNextCut: total(today, next, true),
+    msiNextCut: total(today, next, "msi"),
     msiActive,
     cycleProgress: Math.min(1, Math.max(0, daysBetween(last, today) / Math.max(1, daysBetween(last, next)))),
     debt,
@@ -314,7 +348,43 @@ export function cardStatus(
   };
 }
 
-export type StatementDue = { card: Card; cut: string; due: string; amount: number; paid: number; state: PayState };
+/**
+ * Ajustes para que la deuda de la app quede igual a la del banco.
+ * `total`: lo que debes hoy, sin contar compras a meses que faltan por cargar.
+ * `statementTarget`: de eso, lo que falta pagar del último estado de cuenta (null = dejarlo como está).
+ * Devuelve hasta dos cargos (pueden ser negativos): uno en el día del último corte (estado de cuenta)
+ * y otro hoy (ciclo actual).
+ */
+export function balanceAdjustments(
+  status: CardStatus,
+  today: string,
+  total: number,
+  statementTarget: number | null,
+): { dated_on: string; amount: number }[] {
+  const st = status.statement;
+  const paid = status.paidSinceCut;
+  const currentRemaining = st ? st.remaining : 0;
+  // Si el estado ya se pagó y venció, no se toca: todo va al ciclo actual.
+  const target = st ? Math.min(Math.max(0, statementTarget ?? currentRemaining), Math.max(0, total)) : null;
+
+  let deltaStatement = 0;
+  if (target != null) {
+    if (target > 0) deltaStatement = round2(paid + target - status.lastAmount);
+    else if (currentRemaining > 0) deltaStatement = -currentRemaining;
+  }
+
+  // Deuda sin MSI después de ajustar el estado: max(0, estado + ciclo − pagos).
+  const before = status.lastAmount + deltaStatement + status.cycleSpent - paid;
+  const want = Math.max(0, total);
+  const deltaCycle = round2(want > 0 ? want - before : before > 0 ? -before : 0);
+
+  return [
+    { dated_on: status.lastCut, amount: round2(deltaStatement) },
+    { dated_on: today, amount: deltaCycle },
+  ].filter((r) => Math.abs(r.amount) >= 0.01);
+}
+
+export type StatementDue ={ card: Card; cut: string; due: string; amount: number; paid: number; state: PayState };
 
 /**
  * Estados de cuenta cuya fecha límite cae en [from, toExclusive): lo que esa tarjeta te cobra en ese rango.
