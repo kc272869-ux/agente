@@ -15,6 +15,8 @@ Telegram ──webhook──► /api/telegram (Next.js en Vercel)
 
 - **Bot**: `/hoy`, `/semana`, `/mes`, `/presupuesto`, `/deshacer`. Cada gasto trae botones
   para cambiar categoría o método, o para borrarlo. Si corriges la categoría, el bot recuerda ese comercio.
+  También acepta notas de voz (hasta 2 minutos): Gemini las transcribe, el bot responde "Escuché: ..." y
+  el texto sigue el mismo camino que un mensaje escrito. Sin Gemini o sin cuota, pide que lo escribas.
 - **Web**: resumen mensual (total, comparación con el mes anterior, gasto por día, categorías con presupuesto),
   tabla editable con filtros, exportación a CSV, captura rápida y presupuestos por categoría.
 

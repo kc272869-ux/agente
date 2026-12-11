@@ -43,14 +43,38 @@ export function sendTyping(chatId: number) {
   return call("sendChatAction", { chat_id: chatId, action: "typing" });
 }
 
+/** Telegram solo deja descargar a los bots archivos de hasta 20 MB. */
+export const TG_MAX_DOWNLOAD = 20 * 1024 * 1024;
+
+/** Descarga un archivo que mandaron al bot (nota de voz, audio, foto). */
+export async function downloadFile(fileId: string): Promise<{ data: Uint8Array; path: string }> {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  if (!token) throw new Error("Falta TELEGRAM_BOT_TOKEN");
+  const info = await call("getFile", { file_id: fileId });
+  const path: string | undefined = info?.result?.file_path;
+  if (!info.ok || !path) throw new Error("Telegram no regresó file_path");
+  const res = await fetch(`https://api.telegram.org/file/bot${token}/${path}`);
+  if (!res.ok) throw new Error(`Descarga de Telegram falló: ${res.status}`);
+  return { data: new Uint8Array(await res.arrayBuffer()), path };
+}
+
 export function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+export type TgAudio = { file_id: string; duration: number; mime_type?: string; file_size?: number };
+
 // Tipos mínimos de los updates que usamos.
 export type TgUpdate = {
   update_id: number;
-  message?: { message_id: number; chat: { id: number }; text?: string };
+  message?: {
+    message_id: number;
+    chat: { id: number };
+    text?: string;
+    caption?: string;
+    voice?: TgAudio;
+    audio?: TgAudio & { title?: string };
+  };
   callback_query?: {
     id: string;
     data?: string;

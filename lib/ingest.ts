@@ -4,7 +4,7 @@ import { todayISO } from "./dates";
 import { parseExpenses } from "./parser";
 
 /** Texto libre → gastos guardados. Lo usan el bot y la captura rápida de la web. */
-export async function ingestText(text: string, source: "telegram" | "web") {
+export async function ingestText(text: string, source: "telegram" | "web" | "voz") {
   const [cats, cards] = await Promise.all([getCategories(), getCards()]);
   const { expenses: parsed, engine } = await parseExpenses(text, cats.map((c) => c.name), todayISO(), cards);
   if (parsed.length === 0) return { saved: [], cats, cards, engine, askMsi: [] as number[] };

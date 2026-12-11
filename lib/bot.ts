@@ -14,10 +14,13 @@ import {
 } from "./db";
 import { addDays, formatMoney, monthLabel, monthStart, nextMonthStart, todayISO, weekStart } from "./dates";
 import { ingestText } from "./ingest";
+import { audioTypeFromPath, checkAudio, MAX_AUDIO_SECONDS } from "./media";
+import { transcribeAudio } from "./parser/transcribe";
 import type { SpendItem } from "./spending";
 import { byCategory, sum } from "./summaries";
 import {
   answerCallback,
+  downloadFile,
   editMessage,
   escapeHtml,
   sendMessage,
@@ -36,6 +39,8 @@ const HELP = [
   "<i>ayer 1,200 en el súper con débito</i>",
   "<i>café 45 y pan 30</i>",
   "<i>tv 12,000 a 12 msi con la nu</i>",
+  "",
+  "También puedes mandarme una nota de voz.",
   "",
   "/hoy  gastos de hoy",
   "/semana  resumen de la semana",
@@ -239,9 +244,47 @@ async function handleCommand(chatId: number, text: string) {
   }
 }
 
-async function handleText(chatId: number, text: string) {
+const WRITE_IT = "Escríbemelo, por ejemplo: <i>gasté 150 en tacos en efectivo</i>";
+
+const AUDIO_PROBLEMS: Record<string, string> = {
+  "muy-largo": `La nota dura más de ${MAX_AUDIO_SECONDS / 60} minutos. Mándame una más corta, solo con el gasto. ${WRITE_IT}`,
+  "muy-pesado": `El audio es muy pesado para descargarlo. ${WRITE_IT}`,
+  formato: `No puedo escuchar ese formato de audio. Mándalo como nota de voz. ${WRITE_IT}`,
+  "sin-ia": `Para entender notas de voz necesito Gemini y no está configurado. ${WRITE_IT}`,
+  "no-se-entiende": `No logré entender la nota de voz. ${WRITE_IT}`,
+  fallo: `No pude escuchar la nota de voz; puede que se haya acabado la cuota gratis de Gemini por hoy. ${WRITE_IT}`,
+};
+
+/** Nota de voz o audio → "Escuché: ..." → el mismo flujo que un mensaje escrito. */
+async function handleVoice(chatId: number, msg: NonNullable<TgUpdate["message"]>) {
+  const check = checkAudio(msg.voice, msg.audio);
+  if (!check) return;
+  if (!check.ok) return sendMessage(chatId, AUDIO_PROBLEMS[check.reason]);
+  if (!process.env.GOOGLE_GENERATIVE_AI_API_KEY) return sendMessage(chatId, AUDIO_PROBLEMS["sin-ia"]);
+
   await sendTyping(chatId);
-  const { saved, cats, cards, askMsi } = await ingestText(text, "telegram");
+  let file: { data: Uint8Array; path: string };
+  try {
+    file = await downloadFile(check.fileId);
+  } catch (err) {
+    console.error("No se pudo descargar el audio:", err);
+    return sendMessage(chatId, `No pude descargar la nota de voz. ${WRITE_IT}`);
+  }
+  const mediaType = check.fromFile ? audioTypeFromPath(file.path, check.mediaType) : check.mediaType;
+  // Los nombres de tus tarjetas ayudan a que "la Nu" no se transcriba como "la Noo".
+  const cards = await getCards();
+  const hints = [...new Set(cards.flatMap((c) => [c.name, c.bank].filter((s): s is string => !!s)))];
+  const heard = await transcribeAudio(file.data, mediaType, hints);
+  if (!heard.ok) return sendMessage(chatId, AUDIO_PROBLEMS[heard.reason]);
+
+  await sendMessage(chatId, `Escuché: <i>${escapeHtml(heard.text)}</i>`);
+  // Un comando dicho en voz ("barra hoy") no aplica: todo lo hablado se trata como gasto.
+  return handleText(chatId, heard.text, "voz");
+}
+
+async function handleText(chatId: number, text: string, source: "telegram" | "voz" = "telegram") {
+  await sendTyping(chatId);
+  const { saved, cats, cards, askMsi } = await ingestText(text, source);
   if (saved.length === 0) {
     return sendMessage(chatId, "No encontré ningún gasto en tu mensaje. Por ejemplo: <i>gasté 150 en tacos en efectivo</i>");
   }
@@ -337,8 +380,10 @@ export async function handleUpdate(update: TgUpdate) {
 
   try {
     if (update.callback_query) return await handleCallback(update.callback_query);
-    const text = update.message?.text?.trim();
-    if (!text) return await sendMessage(chatId, "Por ahora solo entiendo texto.");
+    const msg = update.message;
+    if (msg?.voice || msg?.audio) return await handleVoice(chatId, msg);
+    const text = msg?.text?.trim();
+    if (!text) return await sendMessage(chatId, "Entiendo mensajes escritos y notas de voz.");
     if (text.startsWith("/")) return await handleCommand(chatId, text);
     return await handleText(chatId, text);
   } catch (err) {

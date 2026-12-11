@@ -4,7 +4,7 @@ import { z } from "zod";
 import { PAYMENT_METHODS, type ParsedExpense } from "../types";
 import type { CardHint } from "./rules";
 
-const MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+export const MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 
 export async function parseWithGemini(
   text: string,
