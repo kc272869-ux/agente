@@ -1,4 +1,4 @@
-import { allowedChatIds, cardStatuses, PAY_HINT, shortDate } from "@/lib/bot";
+import { allowedChatIds, cardStatuses, PAY_HINT, shortDate, subscriptionReminders } from "@/lib/bot";
 import { formatMoney, todayISO } from "@/lib/dates";
 import { escapeHtml, sendMessage } from "@/lib/telegram";
 
@@ -37,6 +37,13 @@ export async function GET(req: Request) {
     }
   }
   if (paymentReminder) notes.push(PAY_HINT);
+
+  // Suscripciones confirmadas que se cobran mañana. Si falla (p. ej. sin la tabla), no detiene los demás avisos.
+  try {
+    notes.push(...(await subscriptionReminders(today)));
+  } catch (err) {
+    console.error("No se pudieron revisar las suscripciones:", err);
+  }
 
   if (notes.length) {
     for (const chatId of allowedChatIds()) await sendMessage(Number(chatId), notes.join("\n\n"));

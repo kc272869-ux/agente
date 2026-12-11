@@ -2,7 +2,7 @@ import "server-only";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { addDays, monthStart, nextMonthStart } from "./dates";
 import { spendingInRange, type SpendItem } from "./spending";
-import type { Card, CardPayment, Category, Expense, Income, ParsedExpense, Recurrence } from "./types";
+import type { Card, CardPayment, Category, Expense, Income, ParsedExpense, Recurrence, Subscription } from "./types";
 
 let client: SupabaseClient | null = null;
 
@@ -237,6 +237,50 @@ export async function getCardPayment(id: number): Promise<CardPayment | null> {
 
 export async function deleteCardPayment(id: number) {
   check(await db().from("card_payments").delete().eq("id", id));
+}
+
+// ---------------------------------------------------------------------------
+// Suscripciones
+// ---------------------------------------------------------------------------
+
+/** Gastos normales (sin MSI) desde una fecha, solo las columnas para detectar suscripciones. Paginado de 1000 en 1000. */
+export async function expensesForSubscriptions(from: string) {
+  type Row = Pick<Expense, "amount" | "spent_at" | "merchant" | "description" | "category_id" | "card_id" | "msi_months">;
+  const out: Row[] = [];
+  for (let page = 0; page < 10; page++) {
+    const rows = check<Row[]>(
+      await db()
+        .from("expenses")
+        .select("amount,spent_at,merchant,description,category_id,card_id,msi_months")
+        .is("msi_months", null)
+        .gte("spent_at", from)
+        .order("id")
+        .range(page * 1000, page * 1000 + 999),
+    );
+    out.push(...rows);
+    if (rows.length < 1000) break;
+  }
+  return out;
+}
+
+export async function getSubscriptions(): Promise<Subscription[]> {
+  return check(await db().from("subscriptions").select("*").order("name"));
+}
+
+export async function saveSubscription(s: Omit<Subscription, "id" | "created_at" | "updated_at">) {
+  check(
+    await db()
+      .from("subscriptions")
+      .upsert({ ...s, updated_at: new Date().toISOString() }, { onConflict: "key" }),
+  );
+}
+
+export async function updateSubscription(id: number, patch: Partial<Pick<Subscription, "amount" | "day" | "status" | "name">>) {
+  check(await db().from("subscriptions").update({ ...patch, updated_at: new Date().toISOString() }).eq("id", id));
+}
+
+export async function deleteSubscription(id: number) {
+  check(await db().from("subscriptions").delete().eq("id", id));
 }
 
 export async function deleteCategory(id: number) {

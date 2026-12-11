@@ -34,6 +34,7 @@ import { addDays, formatMoney, monthLabel, monthStart, nextMonthStart, todayISO,
 import { detectIncome, type LeftToSpend } from "./income";
 import { ingestText, saveParsed } from "./ingest";
 import { computeLeft } from "./queda";
+import { loadSubscriptions } from "./subs";
 import { audioTypeFromPath, checkAudio, checkImage, MAX_AUDIO_SECONDS } from "./media";
 import { readReceipt } from "./parser/receipt";
 import { transcribeAudio } from "./parser/transcribe";
@@ -84,6 +85,7 @@ const HELP = [
   "/mes  resumen del mes",
   "/tarjetas  cortes y pagos",
   "/queda  cuánto te queda hasta tu próximo ingreso",
+  "/suscripciones  lo que pagas cada mes y cuándo",
   "/presupuesto  cómo vas vs. tus presupuestos",
   "/deshacer  borra el último gasto",
 ].join("\n");
@@ -270,7 +272,47 @@ async function cardsSummary(): Promise<string> {
   return statuses.map(cardBlock).join("\n\n") + (owes ? `\n\n${PAY_HINT}` : "");
 }
 
-export const PAY_HINT = "Cuando pagues, escríbeme <i>pagué la nu 3,400</i> y lo marco.";
+// ---------------------------------------------------------------------------
+// Suscripciones
+// ---------------------------------------------------------------------------
+
+async function subscriptionsSummary(): Promise<string> {
+  const { confirmed, candidates, monthly, annual } = await loadSubscriptions();
+  const lines: string[] = [];
+  if (confirmed.length > 0) {
+    lines.push(`<b>Suscripciones</b>: ${formatMoney(monthly)} al mes, ${formatMoney(annual)} al año`, "");
+    for (const c of confirmed) {
+      lines.push(`${escapeHtml(c.sub.name)}: ${formatMoney(c.amount)}, próximo cobro ${dateLabel(c.nextDate)}`);
+    }
+  } else {
+    lines.push("Aún no tienes suscripciones confirmadas.");
+  }
+  if (candidates.length > 0) {
+    const names = candidates.map((c) => `${escapeHtml(c.name)} (${formatMoney(c.amount)})`).join(", ");
+    lines.push(
+      "",
+      `Detecté ${candidates.length === 1 ? "1 cargo que se repite" : `${candidates.length} cargos que se repiten`} cada mes: ${names}.`,
+      "Confírmalos o descártalos en la web, en Categorías, Suscripciones.",
+    );
+  } else if (confirmed.length === 0) {
+    lines.push("Cuando un mismo cargo aparezca 2 meses seguidos con un monto parecido, te lo sugiero en la web.");
+  }
+  return lines.join("\n");
+}
+
+/** Avisos de suscripciones que se cobran mañana (para el recordatorio diario). */
+export async function subscriptionReminders(today = todayISO()): Promise<string[]> {
+  const [{ confirmed }, cards] = await Promise.all([loadSubscriptions(today), getCards()]);
+  const tomorrow = addDays(today, 1);
+  return confirmed
+    .filter((c) => c.nextDate === tomorrow)
+    .map((c) => {
+      const card = cards.find((k) => k.id === c.sub.card_id);
+      return `<b>Mañana te cobran ${escapeHtml(c.sub.name)}</b>: ${formatMoney(c.amount)}${card ? ` con ${escapeHtml(card.name)}` : ""}.`;
+    });
+}
+
+export const PAY_HINT ="Cuando pagues, escríbeme <i>pagué la nu 3,400</i> y lo marco.";
 
 // ---------------------------------------------------------------------------
 // Pagos a tarjetas: "pagué la nu 3,400"
@@ -363,6 +405,8 @@ async function handleCommand(chatId: number, text: string) {
       return sendMessage(chatId, await budgetSummary());
     case "/queda":
       return sendMessage(chatId, await quedaSummary());
+    case "/suscripciones":
+      return sendMessage(chatId, await subscriptionsSummary());
     case "/deshacer": {
       const last = await lastExpense();
       if (!last) return sendMessage(chatId, "No hay gastos para deshacer.");

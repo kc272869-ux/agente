@@ -1,6 +1,9 @@
+import { ChevronRight, Repeat } from "lucide-react";
 import { revalidatePath } from "next/cache";
+import Link from "next/link";
 import { CATEGORY_ICONS, CategoryBadge } from "@/components/CategoryIcon";
 import { requireAuth } from "@/lib/auth";
+import { loadSubscriptions } from "@/lib/subs";
 import { deleteCategory, getCategories, spendingBetween, upsertCategory } from "@/lib/db";
 import { formatMoney, monthStart, nextMonthStart, todayISO } from "@/lib/dates";
 import { byCategory } from "@/lib/summaries";
@@ -59,8 +62,13 @@ function CategoryForm({ cat, submitLabel }: { cat?: Category; submitLabel: strin
 export default async function CategoriasPage() {
   await requireAuth();
   const today = todayISO();
-  const [cats, expenses] = await Promise.all([getCategories(), spendingBetween(monthStart(today), nextMonthStart(today))]);
+  const [cats, expenses, subs] = await Promise.all([
+    getCategories(),
+    spendingBetween(monthStart(today), nextMonthStart(today)),
+    loadSubscriptions(today),
+  ]);
   const totals = byCategory(expenses, cats);
+  const pending = subs.candidates.length;
 
   return (
     <div className="flex flex-col gap-6">
@@ -68,6 +76,26 @@ export default async function CategoriasPage() {
         <h1 className="text-xl font-semibold">Categorías</h1>
         <p className="mt-1 text-sm text-ink-2">Con presupuesto, el bot te avisa al llegar a 80% y a 100%.</p>
       </div>
+
+      <Link href="/suscripciones" className="panel flex items-center gap-3 p-4">
+        <span className="grid size-10 shrink-0 place-items-center rounded-full bg-accent-soft text-accent">
+          <Repeat size={20} aria-hidden />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block font-medium">Suscripciones</span>
+          <span className="block text-sm text-ink-2">
+            {subs.confirmed.length > 0
+              ? `${formatMoney(subs.monthly)} al mes · ${formatMoney(subs.annual)} al año`
+              : "Cargos que se repiten cada mes"}
+          </span>
+          {pending > 0 && (
+            <span className="mt-0.5 block text-sm font-medium text-accent">
+              {pending === 1 ? "1 por revisar" : `${pending} por revisar`}
+            </span>
+          )}
+        </span>
+        <ChevronRight size={20} className="text-ink-2" aria-hidden />
+      </Link>
 
       <ul className="panel divide-y divide-line overflow-hidden">
         {cats.map((c) => {

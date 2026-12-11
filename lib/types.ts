@@ -79,6 +79,22 @@ export type CardPayment = {
   created_at: string;
 };
 
+export type SubscriptionStatus = "confirmada" | "descartada";
+
+/** Una suscripción que el usuario confirmó o descartó. Las candidatas se detectan al vuelo. */
+export type Subscription = {
+  id: number;
+  key: string;
+  name: string;
+  amount: number;
+  day: number;
+  status: SubscriptionStatus;
+  category_id: number | null;
+  card_id: number | null;
+  created_at: string;
+  updated_at: string;
+};
+
 /** Resultado del parser, antes de resolver la categoría a un id. */
 export type ParsedExpense = {
   amount: number;

@@ -37,6 +37,13 @@ diarios callan los estados ya pagados. Deuda aprox. = estado del último corte +
 desde el corte + lo que falta por cargar de MSI; con ella se calcula el uso de línea. "pagué 300 de uber con
 la nu" sigue siendo un gasto: pagar CON la tarjeta no es pagarle A la tarjeta (`lib/cardPayments.ts`).
 
+### Suscripciones
+`lib/subscriptions.ts` las detecta sin IA en los últimos ~200 días de gastos (sin MSI): mismo comercio o
+descripción, monto parecido (±10%), día parecido (±5) en 2 o más meses seguidos, y una sola vez por mes
+(así Uber u Oxxo no cuentan). En Categorías → Suscripciones confirmas o descartas cada una; la decisión se
+guarda en `subscriptions` (migración 006). Las confirmadas suman el costo mensual y anual, el bot avisa un día
+antes del cobro y `/suscripciones` las lista.
+
 ### Meses sin intereses
 "TV 12,000 a 12 MSI con la nu" guarda **un** gasto por $12,000 con `msi_months = 12`. En resúmenes, categorías,
 presupuestos y CSV no cuenta el total el día de la compra: cuenta $1,000 en cada corte de la tarjeta, empezando

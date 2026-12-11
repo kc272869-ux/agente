@@ -22,8 +22,11 @@ export function Nav() {
     >
       <ul className="mx-auto grid max-w-xl grid-cols-4 md:flex md:max-w-3xl md:gap-1 md:px-4">
         {TABS.map(({ href, label, icon: Icon }) => {
-          // Ingresos se abre desde Resumen, así que cuenta como parte de esa pestaña.
-          const active = href === "/" ? path === "/" || path.startsWith("/ingresos") : path.startsWith(href);
+          // Ingresos se abre desde Resumen y Suscripciones desde Categorías: cuentan como parte de esas pestañas.
+          const active =
+            href === "/"
+              ? path === "/" || path.startsWith("/ingresos")
+              : path.startsWith(href) || (href === "/categorias" && path.startsWith("/suscripciones"));
           return (
             <li key={href}>
               <Link
