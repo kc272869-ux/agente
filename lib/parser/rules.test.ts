@@ -1,0 +1,64 @@
+import { describe, expect, it } from "vitest";
+import { parseWithRules } from "./rules";
+
+const CATS = [
+  "Comida", "Despensa", "Transporte", "Hogar y servicios", "Salud",
+  "Entretenimiento", "Ropa", "Suscripciones", "Educación", "Otros",
+];
+const TODAY = "2026-12-10"; // jueves
+
+const one = (text: string) => {
+  const r = parseWithRules(text, CATS, TODAY);
+  expect(r).toHaveLength(1);
+  return r[0];
+};
+
+describe("parseWithRules", () => {
+  it("caso básico con efectivo", () => {
+    const e = one("gasté 150 pesos en efectivo en tacos");
+    expect(e).toMatchObject({ amount: 150, category: "Comida", payment_method: "efectivo", date: TODAY });
+    expect(e.description).toBe("tacos");
+  });
+
+  it("uber con tarjeta", () => {
+    expect(one("uber 89 con tarjeta")).toMatchObject({ amount: 89, category: "Transporte", payment_method: "credito" });
+  });
+
+  it("ayer, miles con coma, débito", () => {
+    expect(one("ayer 1,200 en el súper con débito")).toMatchObject({
+      amount: 1200, category: "Despensa", payment_method: "debito", date: "2026-12-09",
+    });
+  });
+
+  it("varios gastos en un mensaje", () => {
+    const r = parseWithRules("café 45 y pan 30", CATS, TODAY);
+    expect(r.map((e) => e.amount)).toEqual([45, 30]);
+    expect(r.every((e) => e.category === "Comida")).toBe(true);
+  });
+
+  it("'2 mil' y transferencia", () => {
+    expect(one("renta 2 mil por transferencia")).toMatchObject({
+      amount: 2000, category: "Hogar y servicios", payment_method: "transferencia",
+    });
+  });
+
+  it("decimales y signo de pesos", () => {
+    expect(one("netflix $219.00")).toMatchObject({ amount: 219, category: "Suscripciones" });
+  });
+
+  it("día de la semana", () => {
+    expect(one("el lunes gasolina 600")).toMatchObject({ date: "2026-12-07", category: "Transporte" });
+  });
+
+  it("antier", () => {
+    expect(one("antier farmacia 230")).toMatchObject({ date: "2026-12-08", category: "Salud" });
+  });
+
+  it("sin categoría conocida → Otros", () => {
+    expect(one("regalo para mamá 500")).toMatchObject({ category: "Otros", amount: 500 });
+  });
+
+  it("sin monto → nada", () => {
+    expect(parseWithRules("hola qué tal", CATS, TODAY)).toEqual([]);
+  });
+});

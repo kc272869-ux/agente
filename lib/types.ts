@@ -1,0 +1,42 @@
+export const PAYMENT_METHODS = ["efectivo", "debito", "credito", "transferencia", "otro"] as const;
+export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
+
+export const PAYMENT_LABELS: Record<PaymentMethod, string> = {
+  efectivo: "Efectivo",
+  debito: "Débito",
+  credito: "Crédito",
+  transferencia: "Transferencia",
+  otro: "Otro",
+};
+
+export type Category = {
+  id: number;
+  name: string;
+  emoji: string;
+  monthly_budget: number | null;
+  is_default: boolean;
+};
+
+export type Expense = {
+  id: number;
+  amount: number;
+  currency: string;
+  category_id: number | null;
+  payment_method: PaymentMethod;
+  description: string;
+  merchant: string | null;
+  spent_at: string; // YYYY-MM-DD
+  raw_text: string | null;
+  source: string;
+  created_at: string;
+};
+
+/** Resultado del parser, antes de resolver la categoría a un id. */
+export type ParsedExpense = {
+  amount: number;
+  category: string; // nombre de categoría
+  payment_method: PaymentMethod;
+  description: string;
+  merchant: string | null;
+  date: string; // YYYY-MM-DD
+};

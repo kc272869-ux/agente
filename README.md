@@ -1,0 +1,77 @@
+# 💸 Agente de gastos
+
+Registra gastos por Telegram ("gasté 150 en efectivo en tacos") y míralos en una web app.
+Todo corre en planes gratuitos: Telegram, Vercel Hobby, Supabase Free y Gemini (free tier).
+
+## Cómo funciona
+
+```
+Telegram ──webhook──► /api/telegram (Next.js en Vercel)
+                         ├─ Gemini 3.5 Flash Lite → monto, categoría, método, fecha
+                         └─ si falla: parser por reglas (lib/parser/rules.ts)
+                         ▼
+                    Supabase Postgres ◄── Web app (/, /gastos, /categorias)
+```
+
+- **Bot**: `/hoy`, `/semana`, `/mes`, `/presupuesto`, `/deshacer`. Cada gasto trae botones
+  para cambiar categoría o método, o para borrarlo. Si corriges la categoría, el bot recuerda ese comercio.
+- **Web**: resumen mensual (total, comparación con el mes anterior, gasto por día, categorías con presupuesto),
+  tabla editable con filtros, exportación a CSV, captura rápida y presupuestos por categoría.
+
+## Configuración (unos 20 minutos, una sola vez)
+
+### 1. Supabase (base de datos)
+1. Crea un proyecto en [supabase.com](https://supabase.com) (plan Free).
+2. Abre **SQL Editor**, pega el contenido de `supabase/migrations/001_init.sql` y dale **Run**.
+3. En **Project Settings → API**, copia la **URL** y la **service_role key**.
+
+### 2. Bot de Telegram
+1. En Telegram, abre **@BotFather**, manda `/newbot` y sigue los pasos.
+2. Copia el **token**.
+
+### 3. Gemini (IA gratis)
+1. En [aistudio.google.com](https://aistudio.google.com), entra a **Get API key** y crea una.
+
+### 4. Variables locales
+```bash
+cp .env.example .env.local   # y llena los valores
+```
+Para generar secretos aleatorios: `node -e "console.log(require('crypto').randomBytes(24).toString('hex'))"`.
+Usa uno distinto para `TELEGRAM_WEBHOOK_SECRET`, `AUTH_SECRET` y `CRON_SECRET`.
+
+### 5. Deploy en Vercel (gratis)
+1. Sube esta carpeta a un repositorio de GitHub (privado).
+2. En [vercel.com](https://vercel.com), importa el repo (plan Hobby).
+3. En **Settings → Environment Variables**, pega las mismas variables de `.env.local`.
+4. Haz el deploy y copia la URL (por ejemplo `https://mis-gastos.vercel.app`).
+
+### 6. Conectar el bot
+```bash
+node --env-file=.env.local scripts/set-webhook.mjs https://mis-gastos.vercel.app
+```
+1. Escríbele cualquier cosa a tu bot. Te responderá con tu **chat_id**.
+2. Ponlo en `TELEGRAM_ALLOWED_CHAT_ID` en Vercel y vuelve a hacer el deploy.
+3. Listo. Prueba con: `gasté 150 en efectivo en tacos`.
+
+## Desarrollo local
+
+```bash
+npm install
+npm run dev          # http://localhost:3000
+npm test             # tests del parser por reglas
+```
+Para probar el bot en local, expón el puerto con un túnel gratis (`npx cloudflared tunnel --url http://localhost:3000`)
+y corre `set-webhook.mjs` con esa URL. Al terminar, vuelve a apuntarlo a la URL de Vercel.
+
+## Notas
+- **Privacidad**: el bot ignora a cualquiera que no esté en `TELEGRAM_ALLOWED_CHAT_ID`. La base de datos tiene
+  RLS activado sin políticas, así que solo el servidor (con service role) puede leerla o escribirla.
+- **Supabase Free** pausa proyectos después de 7 días sin actividad. Para evitarlo, `vercel.json` programa un ping
+  cada lunes a `/api/cron/keepalive` (necesita `CRON_SECRET`).
+- **Gemini free tier** tiene límites por minuto y por día, de sobra para uso personal. Si se agotan,
+  el bot usa el parser por reglas automáticamente.
+
+## Ideas siguientes
+- Notas de voz y fotos de tickets (Gemini acepta audio e imágenes en el tier gratis).
+- Resumen automático cada domingo por Telegram.
+- Ingresos y balance; WhatsApp con el mismo parser.
