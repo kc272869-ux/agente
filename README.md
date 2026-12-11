@@ -18,6 +18,12 @@ Telegram ──webhook──► /api/telegram (Next.js en Vercel)
 - **Web**: resumen mensual (total, comparación con el mes anterior, gasto por día, categorías con presupuesto),
   tabla editable con filtros, exportación a CSV, captura rápida y presupuestos por categoría.
 
+### Meses sin intereses
+"TV 12,000 a 12 MSI con la nu" guarda **un** gasto por $12,000 con `msi_months = 12`. En resúmenes, categorías,
+presupuestos y CSV no cuenta el total el día de la compra: cuenta $1,000 en cada corte de la tarjeta, empezando
+por el corte que cierra el ciclo de la compra (sin día de corte: el mismo día de cada mes). Todo pasa por
+`lib/spending.ts` y `installmentDates` en `lib/cards.ts`, así que las tarjetas y los resúmenes siempre coinciden.
+
 ## Configuración (unos 20 minutos, una sola vez)
 
 ### 1. Supabase (base de datos)

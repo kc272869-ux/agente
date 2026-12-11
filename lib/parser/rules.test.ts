@@ -73,3 +73,38 @@ describe("parseWithRules", () => {
     expect(parseWithRules("tacos 80", CATS, TODAY, cards)[0]).toMatchObject({ card: null, payment_method: "efectivo" });
   });
 });
+
+describe("meses sin intereses", () => {
+  const cards = [{ name: "Nu", bank: "Nu", last4: "4321", kind: "credito" as const }];
+
+  it("'12 MSI': el total es el monto, no los meses", () => {
+    const e = parseWithRules("TV 12,000 a 12 MSI con la nu", CATS, TODAY, cards);
+    expect(e).toHaveLength(1);
+    expect(e[0]).toMatchObject({ amount: 12000, msi_months: 12, card: "Nu", payment_method: "credito", description: "TV" });
+  });
+
+  it("'a 12 meses' aunque vaya antes del monto", () => {
+    expect(one("a 12 meses refri 9,000")).toMatchObject({ amount: 9000, msi_months: 12, payment_method: "credito" });
+  });
+
+  it("'a 6 meses sin intereses'", () => {
+    expect(one("laptop 15000 a 6 meses sin intereses")).toMatchObject({ amount: 15000, msi_months: 6, description: "laptop" });
+  });
+
+  it("'a meses sin intereses' sin número: 0 para preguntar", () => {
+    expect(one("celular 8 mil a meses sin intereses")).toMatchObject({ amount: 8000, msi_months: 0 });
+  });
+
+  it("'3 meses' sin 'a' no es MSI", () => {
+    expect(one("renta de 3 meses 9000")).toMatchObject({ msi_months: null });
+  });
+
+  it("gasto normal no tiene meses", () => {
+    expect(one("tacos 80")).toMatchObject({ msi_months: null });
+  });
+
+  it("varios gastos: los meses van a la compra más grande", () => {
+    const r = parseWithRules("tv 12000 a 12 msi y cable 200", CATS, TODAY);
+    expect(r.map((e) => e.msi_months)).toEqual([12, null]);
+  });
+});

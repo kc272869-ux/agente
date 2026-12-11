@@ -1,5 +1,6 @@
 import { revalidatePath } from "next/cache";
 import { CardVisual } from "@/components/CardVisual";
+import { MsiList } from "@/components/MsiList";
 import { requireAuth } from "@/lib/auth";
 import { cardStatus, cardsLookbackStart } from "@/lib/cards";
 import { cardExpensesSince, deleteCard, getCards, upsertCard } from "@/lib/db";
@@ -125,9 +126,12 @@ export default async function TarjetasPage() {
         </p>
       </div>
 
-      {cards.map((card) => (
+      {cards.map((card) => {
+        const status = cardStatus(card, expenses, today);
+        return (
         <section key={card.id} aria-label={card.name} className="flex flex-col gap-3">
-          <CardVisual card={card} status={cardStatus(card, expenses, today)} />
+          <CardVisual card={card} status={status} />
+          {status && <MsiList status={status} />}
           {card.kind === "credito" && (!card.cut_day || !card.payment_day) && (
             <p className="px-1 text-sm text-warn">Falta el día de corte o de pago para calcular tus pagos.</p>
           )}
@@ -142,7 +146,8 @@ export default async function TarjetasPage() {
             </div>
           </details>
         </section>
-      ))}
+        );
+      })}
 
       <section className="panel p-4" aria-labelledby="nueva">
         <h2 id="nueva" className="mb-3 text-base font-semibold">

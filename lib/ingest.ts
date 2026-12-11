@@ -7,7 +7,7 @@ import { parseExpenses } from "./parser";
 export async function ingestText(text: string, source: "telegram" | "web") {
   const [cats, cards] = await Promise.all([getCategories(), getCards()]);
   const { expenses: parsed, engine } = await parseExpenses(text, cats.map((c) => c.name), todayISO(), cards);
-  if (parsed.length === 0) return { saved: [], cats, cards, engine };
+  if (parsed.length === 0) return { saved: [], cats, cards, engine, askMsi: [] as number[] };
 
   const creditCards = cards.filter((c) => c.kind === "credito");
   const debitCards = cards.filter((c) => c.kind === "debito");
@@ -20,18 +20,22 @@ export async function ingestText(text: string, source: "telegram" | "web") {
       const byName = cats.find((c) => c.name.toLowerCase() === p.category.toLowerCase())?.id ?? null;
 
       // Tarjeta: la mencionada; si no, la única de ese tipo.
+      // A meses solo se compra con crédito.
+      const method = p.msi_months != null ? "credito" : p.payment_method;
       let card = cards.find((c) => c.name === p.card) ?? null;
-      if (!card && p.payment_method === "credito" && creditCards.length === 1) card = creditCards[0];
-      if (!card && p.payment_method === "debito" && debitCards.length === 1) card = debitCards[0];
+      if (!card && method === "credito" && creditCards.length === 1) card = creditCards[0];
+      if (!card && method === "debito" && debitCards.length === 1) card = debitCards[0];
 
       return {
         ...p,
-        payment_method: card ? card.kind : p.payment_method,
+        payment_method: card ? card.kind : method,
         category_id: learned ?? byName,
         card_id: card?.id ?? null,
       };
     }),
   );
   const saved = await insertExpenses(items, text, source);
-  return { saved, cats, cards, engine };
+  // Dijo "a meses" sin decir cuántos: se guarda normal y el bot pregunta el plazo.
+  const askMsi = saved.filter((_, i) => items[i].msi_months === 0).map((e) => e.id);
+  return { saved, cats, cards, engine, askMsi };
 }

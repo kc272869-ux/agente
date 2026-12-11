@@ -121,12 +121,38 @@ export function detectCard(norm: string, cards: CardHint[]): CardHint | null {
   return null;
 }
 
+// Meses sin intereses. El grupo 1, si existe, es el número de meses.
+// Van de más a menos específico; "a 12 meses" exige la "a" para no confundir "renta de 3 meses".
+const MSI_PATTERNS: RegExp[] = [
+  /\b(?:a\s+)?(\d{1,2})\s*msi\b/i,
+  /\b(?:a\s+)?(\d{1,2})\s+meses\s+sin\s+intereses\b/i,
+  /\ba\s+(\d{1,2})\s+meses\b/i,
+  /\b(?:a\s+)?meses\s+sin\s+intereses\b/i,
+  /\b(?:a\s+)?msi\b/i,
+];
+
+/**
+ * Busca "12 MSI", "a 12 meses", "a meses sin intereses".
+ * Devuelve los meses (0 si no dijo cuántos o el número no es válido) y el texto sin esa frase,
+ * para que el "12" no se confunda con el monto ni quede en la descripción.
+ */
+export function extractMsi(text: string): { months: number | null; text: string } {
+  for (const re of MSI_PATTERNS) {
+    const m = text.match(re);
+    if (!m) continue;
+    const n = m[1] ? Number(m[1]) : 0;
+    return { months: n >= 2 && n <= 48 ? n : 0, text: text.replace(re, " ").replace(/\s+/g, " ").trim() };
+  }
+  return { months: null, text };
+}
+
 export function parseWithRules(
-  text: string,
+  input: string,
   categoryNames: string[],
   today: string,
   cards: CardHint[] = [],
 ): ParsedExpense[] {
+  const { months: msi, text } = extractMsi(input);
   const normAll = normalize(text);
   const globalCard = detectCard(normAll, cards);
   const globalMethod = detectMethod(normAll) ?? globalCard?.kind ?? "efectivo";
@@ -147,7 +173,15 @@ export function parseWithRules(
       merchant: null,
       date,
       card: card?.name ?? null,
+      msi_months: null,
     });
+  }
+
+  // Los meses aplican a la compra más grande del mensaje, y solo existen con crédito.
+  if (msi !== null && results.length > 0) {
+    const big = results.reduce((a, b) => (b.amount > a.amount ? b : a));
+    big.msi_months = msi;
+    big.payment_method = "credito";
   }
   return results;
 }

@@ -1,19 +1,20 @@
 import "server-only";
-import { cardStatus, cardsLookbackStart, type CardStatus } from "./cards";
+import { cardStatus, cardsLookbackStart, cutDayFor, installmentsOf, isMsi, MSI_OPTIONS, type CardStatus } from "./cards";
 import {
   cardExpensesSince,
   deleteExpense,
-  expensesBetween,
   getCards,
   getCategories,
   getExpense,
   lastExpense,
   monthTotalForCategory,
   saveMerchantRule,
+  spendingBetween,
   updateExpense,
 } from "./db";
 import { addDays, formatMoney, monthLabel, monthStart, nextMonthStart, todayISO, weekStart } from "./dates";
 import { ingestText } from "./ingest";
+import type { SpendItem } from "./spending";
 import { byCategory, sum } from "./summaries";
 import {
   answerCallback,
@@ -34,6 +35,7 @@ const HELP = [
   "<i>uber 89 con la nu</i>",
   "<i>ayer 1,200 en el súper con débito</i>",
   "<i>café 45 y pan 30</i>",
+  "<i>tv 12,000 a 12 msi con la nu</i>",
   "",
   "/hoy  gastos de hoy",
   "/semana  resumen de la semana",
@@ -54,21 +56,51 @@ function methodLabel(e: Expense, cards: Card[]): string {
   return card ? `${card.name}${card.last4 ? ` ${card.last4}` : ""}` : PAYMENT_LABELS[e.payment_method];
 }
 
+/** "5 ene" si es este año; "5 ene 2027" si no. */
+export function dateLabel(iso: string, today = todayISO()): string {
+  return iso.slice(0, 4) === today.slice(0, 4) ? shortDate(iso) : `${shortDate(iso)} ${iso.slice(0, 4)}`;
+}
+
+/** "A 12 MSI: $1,000.00 al mes, del 5 ene al 5 dic 2027" */
+export function msiLine(e: Expense, cards: Card[]): string | null {
+  const inst = installmentsOf(e, cutDayFor(e, cards));
+  if (inst.length === 0) return null;
+  return `A ${inst.length} MSI: ${formatMoney(inst[0].amount)} al mes, del ${dateLabel(inst[0].date)} al ${dateLabel(inst[inst.length - 1].date)}`;
+}
+
 function expenseLine(e: Expense, cats: Category[], cards: Card[]): string {
   const cat = cats.find((c) => c.id === e.category_id);
   const date = e.spent_at === todayISO() ? "" : `, ${shortDate(e.spent_at)}`;
+  const msi = msiLine(e, cards);
   return [
     `<b>${formatMoney(Number(e.amount))}</b>  ${escapeHtml(e.description)}`,
     `${escapeHtml(cat?.name ?? "Sin categoría")}, ${escapeHtml(methodLabel(e, cards))}${date}`,
+    ...(msi ? [msi, "En tus resúmenes cuenta la mensualidad de cada mes, no el total."] : []),
   ].join("\n");
 }
 
-function expenseKeyboard(id: number): InlineKeyboard {
+function expenseKeyboard(e: Pick<Expense, "id" | "payment_method">): InlineKeyboard {
+  const id = e.id;
   return [
     [
       { text: "Categoría", callback_data: `cat:${id}` },
       { text: "Pago", callback_data: `pm:${id}` },
       { text: "Borrar", callback_data: `del:${id}` },
+    ],
+    ...(e.payment_method === "credito" ? [[{ text: "Meses sin intereses", callback_data: `msi:${id}` }]] : []),
+  ];
+}
+
+function msiKeyboard(id: number, current: number | null): InlineKeyboard {
+  const rows = [];
+  for (let i = 0; i < MSI_OPTIONS.length; i += 4) {
+    rows.push(MSI_OPTIONS.slice(i, i + 4).map((n) => ({ text: `${n} meses`, callback_data: `setmsi:${id}:${n}` })));
+  }
+  return [
+    ...rows,
+    [
+      ...(current ? [{ text: "Quitar meses", callback_data: `setmsi:${id}:0` }] : []),
+      { text: "Volver", callback_data: `back:${id}` },
     ],
   ];
 }
@@ -105,20 +137,27 @@ async function budgetWarning(e: Expense, cats: Category[]): Promise<string | nul
 }
 
 async function periodSummary(title: string, from: string, toExclusive: string, listItems: boolean): Promise<string> {
-  const [expenses, cats] = await Promise.all([expensesBetween(from, toExclusive), getCategories()]);
+  const [expenses, cats] = await Promise.all([spendingBetween(from, toExclusive), getCategories()]);
   if (expenses.length === 0) return `${title}\nSin gastos registrados.`;
   const lines = [title, `Total: <b>${formatMoney(sum(expenses))}</b> en ${expenses.length} gastos`, ""];
   for (const c of byCategory(expenses, cats)) lines.push(`${escapeHtml(c.name)}: ${formatMoney(c.total)}`);
   if (listItems) {
     lines.push("");
-    for (const e of expenses.slice(0, 20)) lines.push(`${formatMoney(Number(e.amount))}  ${escapeHtml(e.description)}`);
+    for (const e of expenses.slice(0, 20)) lines.push(`${formatMoney(Number(e.amount))}  ${escapeHtml(spendLabel(e))}`);
   }
+  const msi = expenses.filter((e) => e.installment);
+  if (msi.length) lines.push("", `Incluye ${formatMoney(sum(msi))} de mensualidades a meses.`);
   return lines.join("\n");
+}
+
+/** Descripción para listas: las mensualidades dicen cuál son. */
+export function spendLabel(e: SpendItem): string {
+  return e.installment ? `${e.description}, mensualidad ${e.installment.n} de ${e.installment.of}` : e.description;
 }
 
 async function budgetSummary(): Promise<string> {
   const today = todayISO();
-  const [expenses, cats] = await Promise.all([expensesBetween(monthStart(today), nextMonthStart(today)), getCategories()]);
+  const [expenses, cats] = await Promise.all([spendingBetween(monthStart(today), nextMonthStart(today)), getCategories()]);
   const withBudget = cats.filter((c) => c.monthly_budget);
   if (withBudget.length === 0) return "No tienes presupuestos. Defínelos en la web, en Categorías.";
   const totals = byCategory(expenses, cats);
@@ -147,10 +186,17 @@ export function cardBlock(s: CardStatus): string {
   const lines = [`<b>${escapeHtml(c.name)}</b>${c.last4 ? ` ${c.last4}` : ""}`];
   if (s.statement && s.statement.amount > 0) {
     lines.push(`Pagar ${formatMoney(s.statement.amount)} antes del ${shortDate(s.statement.due)} (${inDays(s.statement.daysToDue)})`);
+    if (s.statement.msi > 0) lines.push(`Incluye ${formatMoney(s.statement.msi)} de MSI`);
   } else if (s.statement) {
     lines.push(`Nada que pagar de este corte`);
   }
   lines.push(`Desde el corte: ${formatMoney(s.cycleSpent)}. Próximo corte ${shortDate(s.nextCut)} (${inDays(s.daysToCut)})`);
+  if (s.msiNextCut > 0) lines.push(`Ese corte trae ${formatMoney(s.msiNextCut)} de MSI`);
+  for (const p of s.msiActive) {
+    lines.push(
+      `MSI ${escapeHtml(p.expense.description)}: ${formatMoney(p.monthly)} al mes, faltan ${p.remaining} de ${p.months}, termina ${dateLabel(p.endDate)}`,
+    );
+  }
   if (s.utilization != null) lines.push(`Uso de línea: ${Math.round(s.utilization * 100)}%`);
   if (s.goodTimeToBuy) lines.push(`Buen momento para compras grandes: recién pasó el corte`);
   return lines.join("\n");
@@ -195,13 +241,18 @@ async function handleCommand(chatId: number, text: string) {
 
 async function handleText(chatId: number, text: string) {
   await sendTyping(chatId);
-  const { saved, cats, cards } = await ingestText(text, "telegram");
+  const { saved, cats, cards, askMsi } = await ingestText(text, "telegram");
   if (saved.length === 0) {
     return sendMessage(chatId, "No encontré ningún gasto en tu mensaje. Por ejemplo: <i>gasté 150 en tacos en efectivo</i>");
   }
   for (const e of saved) {
-    const warning = await budgetWarning(e, cats);
-    await sendMessage(chatId, expenseLine(e, cats, cards) + (warning ? `\n\n${warning}` : ""), expenseKeyboard(e.id));
+    if (askMsi.includes(e.id)) {
+      await sendMessage(chatId, `${expenseLine(e, cats, cards)}\n\n¿A cuántos meses sin intereses?`, msiKeyboard(e.id, null));
+      continue;
+    }
+    // Una compra a meses no pega toda al presupuesto de hoy, así que no avisa con el total.
+    const warning = isMsi(e) ? null : await budgetWarning(e, cats);
+    await sendMessage(chatId, expenseLine(e, cats, cards) + (warning ? `\n\n${warning}` : ""), expenseKeyboard(e));
   }
 }
 
@@ -218,7 +269,7 @@ async function handleCallback(cb: NonNullable<TgUpdate["callback_query"]>) {
     return answerCallback(cb.id);
   }
   const [cats, cards] = await Promise.all([getCategories(), getCards()]);
-  const show = (e: Expense, extra = "", kb: InlineKeyboard = expenseKeyboard(id)) =>
+  const show = (e: Expense, extra = "", kb: InlineKeyboard = expenseKeyboard(e)) =>
     editMessage(chatId, messageId, expenseLine(e, cats, cards) + extra, kb);
 
   switch (action) {
@@ -238,12 +289,25 @@ async function handleCallback(cb: NonNullable<TgUpdate["callback_query"]>) {
     }
     case "setcard": {
       const card = cards.find((c) => c.id === Number(arg));
-      if (card) await show(await updateExpense(id, { card_id: card.id, payment_method: card.kind }));
+      if (card) {
+        const patch = card.kind === "debito" ? { msi_months: null } : {};
+        await show(await updateExpense(id, { card_id: card.id, payment_method: card.kind, ...patch }));
+      }
       break;
     }
     case "setpm":
-      await show(await updateExpense(id, { payment_method: arg as PaymentMethod, card_id: null }));
+      // Sin tarjeta de crédito no hay meses sin intereses.
+      await show(await updateExpense(id, { payment_method: arg as PaymentMethod, card_id: null, msi_months: null }));
       break;
+    case "msi":
+      await show(expense, "\n\n¿A cuántos meses sin intereses?", msiKeyboard(id, expense.msi_months));
+      break;
+    case "setmsi": {
+      const months = Number(arg);
+      const valid = MSI_OPTIONS.includes(months as (typeof MSI_OPTIONS)[number]);
+      await show(await updateExpense(id, { msi_months: valid ? months : null, ...(valid ? { payment_method: "credito" as const } : {}) }));
+      return answerCallback(cb.id, valid ? `Guardado a ${months} meses` : "Ya no es a meses");
+    }
     case "del":
       await deleteExpense(id);
       await editMessage(chatId, messageId, `<s>${formatMoney(Number(expense.amount))}  ${escapeHtml(expense.description)}</s>\nBorrado`);

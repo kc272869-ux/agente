@@ -45,9 +45,16 @@ function CycleBar({ status: s }: { status: CardStatus }) {
   return (
     <div className="mt-3 space-y-3 px-1">
       {due ? (
-        <p className={`text-sm ${urgent ? "font-semibold text-danger" : ""}`}>
-          Paga <span className="tabular font-semibold">{formatMoney(due.amount)}</span> antes del {short(due.due)}, {inDays(due.daysToDue)}
-        </p>
+        <div>
+          <p className={`text-sm ${urgent ? "font-semibold text-danger" : ""}`}>
+            Paga <span className="tabular font-semibold">{formatMoney(due.amount)}</span> antes del {short(due.due)}, {inDays(due.daysToDue)}
+          </p>
+          {due.msi > 0 && (
+            <p className="text-sm text-ink-2">
+              Incluye <span className="tabular">{formatMoney(due.msi)}</span> de MSI
+            </p>
+          )}
+        </div>
       ) : (
         <p className="text-sm text-ink-2">Sin pago pendiente de este corte. Siguiente pago el {short(s.nextDue)}.</p>
       )}

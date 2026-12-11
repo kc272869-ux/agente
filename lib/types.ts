@@ -43,6 +43,8 @@ export type Expense = {
   raw_text: string | null;
   source: string;
   created_at: string;
+  /** Meses sin intereses (2..48). null = pago normal. `amount` siempre es el total de la compra. */
+  msi_months: number | null;
 };
 
 /** Resultado del parser, antes de resolver la categoría a un id. */
@@ -54,4 +56,6 @@ export type ParsedExpense = {
   merchant: string | null;
   date: string; // YYYY-MM-DD
   card: string | null; // nombre de tarjeta si se menciona
+  /** Meses sin intereses. 0 = dijo "a meses" sin decir cuántos. null = no es a meses. */
+  msi_months: number | null;
 };

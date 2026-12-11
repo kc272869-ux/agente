@@ -26,6 +26,11 @@ export async function parseWithGemini(
           card: (cardNames.length ? z.enum(cardNames as [string, ...string[]]) : z.string())
             .nullable()
             .describe("Tarjeta usada, solo si se menciona; si no, null"),
+          msi_months: z
+            .number()
+            .int()
+            .nullable()
+            .describe("Meses sin intereses si es compra a meses ('12 MSI', 'a 12 meses'); 0 si dice 'a meses' sin número; null si no es a meses"),
         }),
       )
       .describe("Lista vacía si el mensaje no describe ningún gasto"),
@@ -50,6 +55,7 @@ export async function parseWithGemini(
       "Pistas: Oxxo/súper/Walmart → Despensa; restaurantes, café, antojos → Comida; Uber/Didi/gasolina → Transporte; Netflix/Spotify → Suscripciones.",
       `Tarjetas del usuario:\n${cardLines}`,
       "Si menciona una tarjeta por nombre, banco o terminación, pon su nombre exacto en 'card' y usa su tipo como método de pago. No incluyas la tarjeta en la descripción.",
+      "Meses sin intereses: 'TV 12,000 a 12 MSI' es UN gasto con amount 12000 (el total, nunca la mensualidad) y msi_months 12. Las compras a meses son con credito. No pongas 'MSI' ni los meses en la descripción.",
     ].join("\n"),
     prompt: text,
   });

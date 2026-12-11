@@ -32,12 +32,16 @@ export async function updateExpenseAction(formData: FormData) {
   const amount = Number(formData.get("amount"));
   if (!id || !(amount > 0)) return;
   const categoryId = Number(formData.get("category_id"));
+  const payment = await parsePayment(String(formData.get("pago") ?? "m:efectivo"));
+  const months = Number(formData.get("msi_months"));
   await updateExpense(id, {
     amount,
     description: String(formData.get("description") ?? "").trim(),
     category_id: categoryId || null,
     spent_at: String(formData.get("spent_at") || todayISO()),
-    ...(await parsePayment(String(formData.get("pago") ?? "m:efectivo"))),
+    ...payment,
+    // Meses sin intereses solo con crédito.
+    msi_months: payment.payment_method === "credito" && Number.isInteger(months) && months >= 2 && months <= 48 ? months : null,
   });
   revalidatePath("/", "layout");
 }

@@ -15,7 +15,7 @@ export function monthRange(f: ExpenseFilters): [string, string] {
 }
 
 /** pago: "m:efectivo" (método sin tarjeta) o "c:3" (tarjeta). */
-export function applyFilters(expenses: Expense[], f: ExpenseFilters): Expense[] {
+export function applyFilters<T extends Expense>(expenses: T[], f: ExpenseFilters): T[] {
   return expenses.filter((e) => {
     if (f.categoria != null && e.category_id !== f.categoria) return false;
     if (f.pago?.startsWith("c:")) return e.card_id === Number(f.pago.slice(2));

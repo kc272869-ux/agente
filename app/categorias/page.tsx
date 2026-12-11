@@ -1,7 +1,7 @@
 import { revalidatePath } from "next/cache";
 import { CATEGORY_ICONS, CategoryBadge } from "@/components/CategoryIcon";
 import { requireAuth } from "@/lib/auth";
-import { deleteCategory, expensesBetween, getCategories, upsertCategory } from "@/lib/db";
+import { deleteCategory, getCategories, spendingBetween, upsertCategory } from "@/lib/db";
 import { formatMoney, monthStart, nextMonthStart, todayISO } from "@/lib/dates";
 import { byCategory } from "@/lib/summaries";
 import type { Category } from "@/lib/types";
@@ -59,7 +59,7 @@ function CategoryForm({ cat, submitLabel }: { cat?: Category; submitLabel: strin
 export default async function CategoriasPage() {
   await requireAuth();
   const today = todayISO();
-  const [cats, expenses] = await Promise.all([getCategories(), expensesBetween(monthStart(today), nextMonthStart(today))]);
+  const [cats, expenses] = await Promise.all([getCategories(), spendingBetween(monthStart(today), nextMonthStart(today))]);
   const totals = byCategory(expenses, cats);
 
   return (

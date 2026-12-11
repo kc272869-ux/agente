@@ -1,6 +1,7 @@
 import "server-only";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { monthStart, nextMonthStart } from "./dates";
+import { addDays, monthStart, nextMonthStart } from "./dates";
+import { spendingInRange, type SpendItem } from "./spending";
 import type { Card, Category, Expense, ParsedExpense } from "./types";
 
 let client: SupabaseClient | null = null;
@@ -57,6 +58,7 @@ export async function insertExpenses(
     spent_at: e.date,
     raw_text: rawText,
     source,
+    msi_months: e.msi_months && e.msi_months >= 2 ? e.msi_months : null,
   }));
   return check(await db().from("expenses").insert(rows).select("*"));
 }
@@ -91,16 +93,48 @@ export async function expensesBetween(from: string, toExclusive: string): Promis
   );
 }
 
-export async function monthTotalForCategory(categoryId: number, anyDateInMonth: string): Promise<number> {
-  const rows: { amount: number }[] = check(
+/** Compras a MSI hechas en el periodo (el registro de la compra, no sus mensualidades). */
+export async function msiPurchasesBetween(from: string, toExclusive: string): Promise<Expense[]> {
+  return check(
     await db()
       .from("expenses")
-      .select("amount")
-      .eq("category_id", categoryId)
-      .gte("spent_at", monthStart(anyDateInMonth))
-      .lt("spent_at", nextMonthStart(anyDateInMonth)),
+      .select("*")
+      .not("msi_months", "is", null)
+      .gte("spent_at", from)
+      .lt("spent_at", toExclusive)
+      .order("spent_at", { ascending: false }),
   );
-  return rows.reduce((s, r) => s + Number(r.amount), 0);
+}
+
+/**
+ * Lo que cuenta como gasto en el periodo: gastos normales + mensualidades MSI que caen ahí.
+ * Úsala para cualquier total o resumen; ver lib/spending.ts.
+ */
+export async function spendingBetween(from: string, toExclusive: string): Promise<SpendItem[]> {
+  const [normal, msi, cards] = await Promise.all([
+    db()
+      .from("expenses")
+      .select("*")
+      .is("msi_months", null)
+      .gte("spent_at", from)
+      .lt("spent_at", toExclusive)
+      .then(check<Expense[]>),
+    // Una compra a 24 meses puede tener mensualidades hasta ~25 meses después.
+    db()
+      .from("expenses")
+      .select("*")
+      .not("msi_months", "is", null)
+      .lt("spent_at", toExclusive)
+      .gte("spent_at", addDays(from, -31 * 50))
+      .then(check<Expense[]>),
+    getCards(),
+  ]);
+  return spendingInRange([...normal, ...msi], cards, from, toExclusive);
+}
+
+export async function monthTotalForCategory(categoryId: number, anyDateInMonth: string): Promise<number> {
+  const items = await spendingBetween(monthStart(anyDateInMonth), nextMonthStart(anyDateInMonth));
+  return items.filter((e) => e.category_id === categoryId).reduce((s, e) => s + Number(e.amount), 0);
 }
 
 export async function upsertCategory(c: { id?: number; name: string; icon: string; monthly_budget: number | null }) {
@@ -123,9 +157,15 @@ export async function deleteCard(id: number) {
   check(await db().from("cards").delete().eq("id", id));
 }
 
-/** Gastos con tarjeta desde una fecha (para calcular cortes y pagos). */
+/** Gastos con tarjeta desde una fecha, más todas las compras a MSI (para calcular cortes y pagos). */
 export async function cardExpensesSince(from: string): Promise<Expense[]> {
-  return check(await db().from("expenses").select("*").not("card_id", "is", null).gte("spent_at", from));
+  return check(
+    await db()
+      .from("expenses")
+      .select("*")
+      .not("card_id", "is", null)
+      .or(`spent_at.gte.${from},msi_months.not.is.null`),
+  );
 }
 
 export async function deleteCategory(id: number) {

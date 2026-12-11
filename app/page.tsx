@@ -3,7 +3,7 @@ import Link from "next/link";
 import { DailyChart } from "@/components/DailyChart";
 import { requireAuth } from "@/lib/auth";
 import { cardStatuses } from "@/lib/bot";
-import { expensesBetween, getCategories } from "@/lib/db";
+import { getCategories, spendingBetween } from "@/lib/db";
 import { formatMoney, monthLabel, nextMonthStart, prevMonthStart, todayISO } from "@/lib/dates";
 import { byCategory, byDay, sum, topMerchants } from "@/lib/summaries";
 import { Ticket } from "@/components/Ticket";
@@ -22,8 +22,8 @@ export default async function Resumen({ searchParams }: PageProps<"/">) {
   const isCurrent = month === thisMonth;
 
   const [expenses, prevExpenses, cats, statuses] = await Promise.all([
-    expensesBetween(month, next),
-    expensesBetween(prev, month),
+    spendingBetween(month, next),
+    spendingBetween(prev, month),
     getCategories(),
     isCurrent ? cardStatuses(today) : Promise.resolve([]),
   ]);
@@ -77,6 +77,9 @@ export default async function Resumen({ searchParams }: PageProps<"/">) {
                         Vence el {short(st.due)}
                         {st.daysToDue === 0 ? ", hoy" : st.daysToDue === 1 ? ", mañana" : `, en ${st.daysToDue} días`}
                       </span>
+                      {st.msi > 0 && (
+                        <span className="block text-sm text-ink-2">Incluye {formatMoney(st.msi)} de MSI</span>
+                      )}
                     </span>
                     <span className="tabular font-semibold">{formatMoney(st.amount)}</span>
                   </Link>
