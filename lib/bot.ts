@@ -1,7 +1,21 @@
 import "server-only";
-import { cardStatus, cardsLookbackStart, cutDayFor, installmentsOf, isMsi, MSI_OPTIONS, type CardStatus } from "./cards";
+import {
+  cardStatus,
+  cardsLookbackStart,
+  cutDayFor,
+  installmentsOf,
+  isMsi,
+  MSI_OPTIONS,
+  type CardStatus,
+  type StatementInfo,
+} from "./cards";
+import { detectCardPayment } from "./cardPayments";
 import {
   cardExpensesSince,
+  cardPaymentsSince,
+  deleteCardPayment,
+  getCardPayment,
+  insertCardPayment,
   deleteExpense,
   deleteIncome,
   getCards,
@@ -42,6 +56,7 @@ import {
   RECURRENCE_LABELS,
   RECURRENCES,
   type Card,
+  type CardPayment,
   type Category,
   type Expense,
   type Income,
@@ -60,6 +75,7 @@ const HELP = [
   "<i>tv 12,000 a 12 msi con la nu</i>",
   "",
   "Y tus ingresos: <i>me pagaron 9,500</i>, <i>ingreso 9,500 quincena</i>",
+  "Y los pagos a tus tarjetas: <i>pagué la nu 3,400</i>",
   "",
   "También puedes mandarme una nota de voz o la foto de un ticket (con texto si quieres: <i>con la nu</i>).",
   "",
@@ -200,20 +216,37 @@ async function budgetSummary(): Promise<string> {
 }
 
 export async function cardStatuses(today = todayISO()): Promise<CardStatus[]> {
-  const [cards, expenses] = await Promise.all([getCards(), cardExpensesSince(cardsLookbackStart(today))]);
-  return cards.map((c) => cardStatus(c, expenses, today)).filter((s): s is CardStatus => s !== null);
+  const lookback = cardsLookbackStart(today);
+  const [cards, expenses, payments] = await Promise.all([
+    getCards(),
+    cardExpensesSince(lookback),
+    cardPaymentsSince(lookback),
+  ]);
+  return cards.map((c) => cardStatus(c, expenses, today, payments)).filter((s): s is CardStatus => s !== null);
 }
 
 function inDays(n: number): string {
   return n === 0 ? "hoy" : n === 1 ? "mañana" : `en ${n} días`;
 }
 
+/** Una línea con cómo va el estado de cuenta: pagado, parcial, pendiente o vencido. */
+export function statementText(st: StatementInfo): string {
+  if (st.state === "pagado") return `Corte del ${shortDate(st.cut)}: pagado completo (${formatMoney(st.amount)})`;
+  if (st.overdue) {
+    return `Venció el ${shortDate(st.due)} y faltan ${formatMoney(st.remaining)}${st.paid > 0 ? ` de ${formatMoney(st.amount)}` : ""}`;
+  }
+  if (st.state === "parcial") {
+    return `Pago parcial: faltan ${formatMoney(st.remaining)} de ${formatMoney(st.amount)}, antes del ${shortDate(st.due)} (${inDays(st.daysToDue)})`;
+  }
+  return `Pagar ${formatMoney(st.amount)} antes del ${shortDate(st.due)} (${inDays(st.daysToDue)})`;
+}
+
 export function cardBlock(s: CardStatus): string {
   const c = s.card;
   const lines = [`<b>${escapeHtml(c.name)}</b>${c.last4 ? ` ${c.last4}` : ""}`];
   if (s.statement && s.statement.amount > 0) {
-    lines.push(`Pagar ${formatMoney(s.statement.amount)} antes del ${shortDate(s.statement.due)} (${inDays(s.statement.daysToDue)})`);
-    if (s.statement.msi > 0) lines.push(`Incluye ${formatMoney(s.statement.msi)} de MSI`);
+    lines.push(statementText(s.statement));
+    if (s.statement.msi > 0 && s.statement.state !== "pagado") lines.push(`Incluye ${formatMoney(s.statement.msi)} de MSI`);
   } else if (s.statement) {
     lines.push(`Nada que pagar de este corte`);
   }
@@ -224,6 +257,7 @@ export function cardBlock(s: CardStatus): string {
       `MSI ${escapeHtml(p.expense.description)}: ${formatMoney(p.monthly)} al mes, faltan ${p.remaining} de ${p.months}, termina ${dateLabel(p.endDate)}`,
     );
   }
+  if (c.kind === "credito") lines.push(`Deuda aprox.: ${formatMoney(s.debt)}`);
   if (s.utilization != null) lines.push(`Uso de línea: ${Math.round(s.utilization * 100)}%`);
   if (s.goodTimeToBuy) lines.push(`Buen momento para compras grandes: recién pasó el corte`);
   return lines.join("\n");
@@ -232,7 +266,79 @@ export function cardBlock(s: CardStatus): string {
 async function cardsSummary(): Promise<string> {
   const statuses = await cardStatuses();
   if (statuses.length === 0) return "No tienes tarjetas con fecha de corte. Agrégalas en la web, en Tarjetas.";
-  return statuses.map(cardBlock).join("\n\n");
+  const owes = statuses.some((s) => s.statement && s.statement.amount > 0 && s.statement.state !== "pagado");
+  return statuses.map(cardBlock).join("\n\n") + (owes ? `\n\n${PAY_HINT}` : "");
+}
+
+export const PAY_HINT = "Cuando pagues, escríbeme <i>pagué la nu 3,400</i> y lo marco.";
+
+// ---------------------------------------------------------------------------
+// Pagos a tarjetas: "pagué la nu 3,400"
+// ---------------------------------------------------------------------------
+
+/** Registra el pago y responde con cómo quedó el estado de cuenta y la deuda. */
+async function registerCardPayment(chatId: number, cardId: number, amount: number | null, date: string, rawText: string, source: string) {
+  const today = todayISO();
+  const before = (await cardStatuses(today)).find((s) => s.card.id === cardId);
+  const cards = before ? [before.card] : await getCards();
+  const card = cards.find((c) => c.id === cardId);
+  if (!card) return sendMessage(chatId, "Esa tarjeta ya no existe.");
+
+  // "pagué la nu" sin monto: lo que falta del estado de cuenta.
+  const value = amount ?? (before?.statement && before.statement.remaining > 0 ? before.statement.remaining : null);
+  if (!value) {
+    return sendMessage(chatId, `¿Cuánto pagaste? Escríbeme, por ejemplo: <i>pagué la ${escapeHtml(card.name.toLowerCase())} 3,400</i>`);
+  }
+  const saved = await insertCardPayment({ card_id: cardId, amount: value, paid_on: date, raw_text: rawText, source });
+  const after = (await cardStatuses(today)).find((s) => s.card.id === cardId);
+  return sendMessage(chatId, cardPaymentText(card, saved, after ?? null), cardPaymentKeyboard(saved.id));
+}
+
+function cardPaymentText(card: Card, p: CardPayment, s: CardStatus | null): string {
+  const when = p.paid_on === todayISO() ? "" : `, ${dateLabel(p.paid_on)}`;
+  const lines = [
+    `<b>Pago a ${escapeHtml(card.name)}: ${formatMoney(Number(p.amount))}</b>${when}`,
+    "No cuenta como gasto: abona a lo que ya gastaste con la tarjeta.",
+  ];
+  if (s) {
+    lines.push("");
+    if (s.statement && s.statement.amount > 0) lines.push(statementText(s.statement));
+    lines.push(`Deuda aprox.: ${formatMoney(s.debt)}`);
+  }
+  return lines.join("\n");
+}
+
+function cardPaymentKeyboard(paymentId: number): InlineKeyboard {
+  return [[{ text: "Borrar pago", callback_data: `cpdel:${paymentId}` }]];
+}
+
+/** "pagué la tarjeta 3,400" con varias tarjetas de crédito: pregunta a cuál. */
+function chooseCardKeyboard(cards: Card[], amount: number | null, date: string): InlineKeyboard {
+  const options = cards
+    .filter((c) => c.kind === "credito")
+    .map((c) => ({ text: c.name, callback_data: `cpcard:${c.id}:${amount ?? ""}:${date}` }));
+  return pairs(options);
+}
+
+async function handleCardPaymentCallback(cb: NonNullable<TgUpdate["callback_query"]>, chatId: number, messageId: number) {
+  const [action, idStr, amountStr, date] = cb.data!.split(":");
+  const id = Number(idStr);
+  if (action === "cpdel") {
+    const p = await getCardPayment(id);
+    if (!p) {
+      await editMessage(chatId, messageId, "Este pago ya no existe.");
+      return answerCallback(cb.id);
+    }
+    await deleteCardPayment(id);
+    await editMessage(chatId, messageId, `<s>Pago de ${formatMoney(Number(p.amount))}</s>\nPago borrado`);
+    return answerCallback(cb.id);
+  }
+  if (action === "cpcard" && /^\d{4}-\d{2}-\d{2}$/.test(date ?? "")) {
+    const amount = Number(amountStr) > 0 ? Number(amountStr) : null;
+    await editMessage(chatId, messageId, "Registrando el pago…");
+    await registerCardPayment(chatId, id, amount, date, "[pago de tarjeta]", "telegram");
+  }
+  return answerCallback(cb.id);
 }
 
 async function handleCommand(chatId: number, text: string) {
@@ -355,6 +461,15 @@ async function handlePhoto(chatId: number, msg: NonNullable<TgUpdate["message"]>
 
 async function handleText(chatId: number, text: string, source: "telegram" | "voz" = "telegram") {
   await sendTyping(chatId);
+  // "pagué la nu 3,400" es un pago a la tarjeta, no un gasto.
+  const cards = await getCards();
+  const payment = detectCardPayment(text, cards, todayISO());
+  if (payment) {
+    if (payment.cardId == null) {
+      return sendMessage(chatId, "¿A qué tarjeta le pagaste?", chooseCardKeyboard(cards, payment.amount, payment.date));
+    }
+    return registerCardPayment(chatId, payment.cardId, payment.amount, payment.date, text, source);
+  }
   // "me pagaron 9,500" es un ingreso, no un gasto.
   const income = detectIncome(text, todayISO());
   if (income) {
@@ -394,7 +509,10 @@ export function leftText(l: LeftToSpend): string {
   ];
   if (l.left > 0) lines.push(`Puedes gastar <b>${formatMoney(l.perDay)}</b> al día (${l.days === 1 ? "queda 1 día" : `quedan ${l.days} días`}).`);
   lines.push("", `Ingresos del periodo: ${formatMoney(l.income)}`, `Gastos: ${formatMoney(l.spent)}`);
-  for (const c of l.cardItems) lines.push(`Pago ${escapeHtml(c.card.name)} (${shortDate(c.due)}): ${formatMoney(c.amount)}`);
+  for (const c of l.cardItems) {
+    const tag = c.state === "pagado" ? ", pagado" : c.state === "parcial" ? `, pagaste ${formatMoney(c.paid)}` : "";
+    lines.push(`Pago ${escapeHtml(c.card.name)} (${shortDate(c.due)}${tag}): ${formatMoney(c.amount)}`);
+  }
   if (l.creditInPeriod > 0) {
     lines.push(`Con crédito llevas ${formatMoney(l.creditInPeriod)}; cuenta cuando venza el pago de la tarjeta.`);
   }
@@ -414,7 +532,7 @@ async function replySaved(chatId: number, { saved, cats, cards, askMsi }: Awaite
   if (saved.length === 0) {
     return sendMessage(
       chatId,
-      "No encontré ningún gasto en tu mensaje. Por ejemplo: <i>gasté 150 en tacos en efectivo</i>\nSi es un ingreso: <i>me pagaron 500</i>",
+      "No encontré ningún gasto en tu mensaje. Por ejemplo: <i>gasté 150 en tacos en efectivo</i>\nSi es un ingreso: <i>me pagaron 500</i>\nSi es un pago de tarjeta: <i>pagué la nu 3,400</i>",
     );
   }
   for (const e of saved) {
@@ -459,6 +577,7 @@ async function handleCallback(cb: NonNullable<TgUpdate["callback_query"]>) {
   const [action, idStr, arg] = cb.data.split(":");
   const id = Number(idStr);
   if (action.startsWith("inc")) return handleIncomeCallback(cb.id, chatId, messageId, action, id, arg);
+  if (action.startsWith("cp")) return handleCardPaymentCallback(cb, chatId, messageId);
   const expense = await getExpense(id);
   if (!expense) {
     await editMessage(chatId, messageId, "Este gasto ya no existe.");

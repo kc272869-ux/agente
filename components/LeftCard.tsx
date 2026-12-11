@@ -61,7 +61,10 @@ export function LeftCard({ left }: { left: LeftToSpend | null }) {
         </div>
         {left.cardItems.map((c) => (
           <div key={`${c.card.id}-${c.cut}`} className="flex justify-between">
-            <dt className="text-ink-2">Pago {c.card.name}, {short(c.due)}</dt>
+            <dt className="text-ink-2">
+              Pago {c.card.name}, {short(c.due)}
+              {c.state === "pagado" ? " (pagado)" : c.state === "parcial" ? ` (pagaste ${formatMoney(c.paid)})` : ""}
+            </dt>
             <dd className="tabular">−{formatMoney(c.amount)}</dd>
           </div>
         ))}

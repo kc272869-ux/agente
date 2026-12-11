@@ -35,7 +35,7 @@ export default async function Resumen({ searchParams }: PageProps<"/">) {
   const days = byDay(expenses, month, next);
   const daysElapsed = isCurrent ? Number(today.slice(8, 10)) : days.length;
   const payments = statuses
-    .filter((s) => s.statement && s.statement.amount > 0)
+    .filter((s) => s.statement && s.statement.amount > 0 && s.statement.state !== "pagado")
     .sort((a, b) => a.statement!.daysToDue - b.statement!.daysToDue);
   const merchants = topMerchants(expenses, 5);
 
@@ -79,14 +79,20 @@ export default async function Resumen({ searchParams }: PageProps<"/">) {
                     <span className="flex-1">
                       <span className="block font-medium">{s.card.name}</span>
                       <span className={`text-sm ${st.daysToDue <= 3 ? "font-semibold text-danger" : "text-ink-2"}`}>
-                        Vence el {short(st.due)}
-                        {st.daysToDue === 0 ? ", hoy" : st.daysToDue === 1 ? ", mañana" : `, en ${st.daysToDue} días`}
+                        {st.overdue
+                          ? `Venció el ${short(st.due)}`
+                          : `Vence el ${short(st.due)}${st.daysToDue === 0 ? ", hoy" : st.daysToDue === 1 ? ", mañana" : `, en ${st.daysToDue} días`}`}
                       </span>
+                      {st.state === "parcial" && (
+                        <span className="block text-sm text-ink-2">
+                          Pagaste {formatMoney(st.paid)} de {formatMoney(st.amount)}
+                        </span>
+                      )}
                       {st.msi > 0 && (
                         <span className="block text-sm text-ink-2">Incluye {formatMoney(st.msi)} de MSI</span>
                       )}
                     </span>
-                    <span className="tabular font-semibold">{formatMoney(st.amount)}</span>
+                    <span className="tabular font-semibold">{formatMoney(st.remaining)}</span>
                   </Link>
                 </li>
               );

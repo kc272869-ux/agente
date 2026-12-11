@@ -2,7 +2,7 @@ import "server-only";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { addDays, monthStart, nextMonthStart } from "./dates";
 import { spendingInRange, type SpendItem } from "./spending";
-import type { Card, Category, Expense, Income, ParsedExpense, Recurrence } from "./types";
+import type { Card, CardPayment, Category, Expense, Income, ParsedExpense, Recurrence } from "./types";
 
 let client: SupabaseClient | null = null;
 
@@ -204,6 +204,39 @@ export async function updateIncome(id: number, patch: Partial<Omit<Income, "id">
 
 export async function deleteIncome(id: number) {
   check(await db().from("incomes").delete().eq("id", id));
+}
+
+// ---------------------------------------------------------------------------
+// Pagos a tarjetas
+// ---------------------------------------------------------------------------
+
+export async function cardPaymentsSince(from: string): Promise<CardPayment[]> {
+  return check(
+    await db()
+      .from("card_payments")
+      .select("*")
+      .gte("paid_on", from)
+      .order("paid_on", { ascending: false })
+      .order("created_at", { ascending: false }),
+  );
+}
+
+export async function insertCardPayment(p: {
+  card_id: number;
+  amount: number;
+  paid_on: string;
+  raw_text?: string | null;
+  source: string;
+}): Promise<CardPayment> {
+  return check(await db().from("card_payments").insert(p).select("*").single());
+}
+
+export async function getCardPayment(id: number): Promise<CardPayment | null> {
+  return check(await db().from("card_payments").select("*").eq("id", id).maybeSingle());
+}
+
+export async function deleteCardPayment(id: number) {
+  check(await db().from("card_payments").delete().eq("id", id));
 }
 
 export async function deleteCategory(id: number) {

@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { cardStatus, cutClosing, installmentAmounts, installmentDates, lastCut, msiPlan, paymentFor } from "./cards";
+import {
+  cardStatus,
+  cutClosing,
+  installmentAmounts,
+  installmentDates,
+  lastCut,
+  msiPlan,
+  paidToward,
+  paymentFor,
+  payState,
+  statementsDueBetween,
+} from "./cards";
 import { spendingInRange } from "./spending";
 import type { Card, Expense } from "./types";
 
@@ -37,7 +48,10 @@ describe("ciclos de tarjeta", () => {
       [exp("2026-11-20", 1000), exp("2026-12-05", 500), exp("2026-12-06", 300), exp("2026-11-01", 999)],
       "2026-12-10",
     )!;
-    expect(s.statement).toEqual({ amount: 1500, msi: 0, cut: "2026-12-05", due: "2026-12-25", daysToDue: 15 });
+    expect(s.statement).toEqual({
+      amount: 1500, msi: 0, cut: "2026-12-05", due: "2026-12-25", daysToDue: 15,
+      paid: 0, remaining: 1500, state: "pendiente", overdue: false,
+    });
     expect(s.cycleSpent).toBe(300);
     expect(s.nextCut).toBe("2027-01-05");
     expect(s.utilization).toBeCloseTo(0.18);
@@ -103,6 +117,83 @@ describe("meses sin intereses", () => {
     expect(p.remaining).toBe(0);
     const s = cardStatus(card, [exp("2026-01-10", 3000, 3)], "2026-12-10")!;
     expect(s.msiActive).toEqual([]);
+  });
+});
+
+describe("pagos a la tarjeta", () => {
+  // Corte día 5, pago día 25. Estado del 5 dic: 1,000 + 500 = 1,500. Ciclo actual: 300.
+  const gastos = () => [exp("2026-11-20", 1000), exp("2026-12-05", 500), exp("2026-12-06", 300)];
+  const pay = (paid_on: string, amount: number, card_id = 1) => ({ card_id, amount, paid_on });
+
+  it("pago completo: el estado queda pagado y la deuda baja", () => {
+    const s = cardStatus(card, gastos(), "2026-12-10", [pay("2026-12-08", 1500)])!;
+    expect(s.statement).toMatchObject({ state: "pagado", paid: 1500, remaining: 0, overdue: false });
+    expect(s.debt).toBe(300);
+    expect(s.utilization).toBeCloseTo(0.03);
+  });
+
+  it("pago parcial: dice cuánto falta", () => {
+    const s = cardStatus(card, gastos(), "2026-12-10", [pay("2026-12-07", 1000)])!;
+    expect(s.statement).toMatchObject({ state: "parcial", paid: 1000, remaining: 500 });
+    expect(s.debt).toBe(800);
+  });
+
+  it("un peso de diferencia por redondeo cuenta como pagado", () => {
+    const s = cardStatus(card, gastos(), "2026-12-10", [pay("2026-12-07", 1499.5)])!;
+    expect(s.statement?.state).toBe("pagado");
+  });
+
+  it("solo cuentan los pagos después del corte, de esa tarjeta y hasta hoy", () => {
+    const s = cardStatus(card, gastos(), "2026-12-10", [
+      pay("2026-12-05", 1500), // el día del corte abona al estado anterior
+      pay("2026-12-08", 700, 2), // otra tarjeta
+      pay("2026-12-15", 1500), // futuro
+    ])!;
+    expect(s.statement).toMatchObject({ state: "pendiente", paid: 0 });
+  });
+
+  it("si pasa la fecha límite sin pago registrado, sigue visible como vencido", () => {
+    const s = cardStatus(card, gastos(), "2026-12-28")!;
+    expect(s.statement).toMatchObject({ overdue: true, remaining: 1500, daysToDue: -3, state: "pendiente" });
+    expect(s.nextDue).toBe("2027-01-25");
+    expect(s.debt).toBe(1800);
+  });
+
+  it("si pasa la fecha límite ya pagado, desaparece", () => {
+    const s = cardStatus(card, gastos(), "2026-12-28", [pay("2026-12-20", 1500)])!;
+    expect(s.statement).toBeNull();
+    expect(s.debt).toBe(300);
+  });
+
+  it("lo pagado de más baja lo del ciclo actual, sin deuda negativa", () => {
+    expect(cardStatus(card, gastos(), "2026-12-10", [pay("2026-12-08", 1700)])!.debt).toBe(100);
+    expect(cardStatus(card, gastos(), "2026-12-10", [pay("2026-12-08", 5000)])!.debt).toBe(0);
+  });
+
+  it("la deuda incluye lo que falta por cargar de las compras a MSI", () => {
+    const s = cardStatus(card, [exp("2026-11-10", 6000, 6)], "2026-12-10", [pay("2026-12-09", 1000)])!;
+    // Estado del 5 dic: 1 mensualidad de 1,000 (pagada). Faltan 5 por cargar.
+    expect(s.statement).toMatchObject({ amount: 1000, msi: 1000, state: "pagado" });
+    expect(s.debt).toBe(5000);
+  });
+
+  it("estados que vencen en un rango, con lo pagado a cada uno", () => {
+    const items = statementsDueBetween(card, gastos(), "2026-12-01", "2027-01-01", [pay("2026-12-07", 600)]);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ due: "2026-12-25", amount: 1500, paid: 600, state: "parcial" });
+  });
+
+  it("paidToward toma del día después del corte al siguiente corte", () => {
+    const ps = [pay("2026-12-05", 1), pay("2026-12-06", 10), pay("2027-01-05", 100), pay("2027-01-06", 1000)];
+    expect(paidToward(card, ps, "2026-12-05")).toBe(110);
+    expect(paidToward(card, ps, "2026-12-05", "2026-12-31")).toBe(10);
+  });
+
+  it("payState", () => {
+    expect(payState(0, 0)).toBe("pagado");
+    expect(payState(100, 0)).toBe("pendiente");
+    expect(payState(100, 50)).toBe("parcial");
+    expect(payState(100, 120)).toBe("pagado");
   });
 });
 

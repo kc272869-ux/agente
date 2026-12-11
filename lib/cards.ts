@@ -1,5 +1,5 @@
 import { addDays } from "./dates";
-import type { Card, Expense } from "./types";
+import type { Card, CardPayment, Expense } from "./types";
 
 /** Lógica de ciclos de tarjeta de crédito. Fechas en YYYY-MM-DD. */
 
@@ -159,6 +159,54 @@ function chargesOf(card: Card, expenses: Expense[]): Charge[] {
     );
 }
 
+// ---------------------------------------------------------------------------
+// Pagos a la tarjeta
+// ---------------------------------------------------------------------------
+
+export type PayState = "pagado" | "parcial" | "pendiente";
+
+/** Margen para dar por pagado un estado (redondeos del banco). */
+const PAID_TOLERANCE = 1;
+
+/**
+ * Lo pagado al estado de cuenta que cerró en `cut`: los pagos hechos después de ese corte
+ * y hasta el siguiente (inclusive). Un pago el mismo día del corte abona al estado anterior.
+ */
+export function paidToward(card: Card, payments: Pick<CardPayment, "card_id" | "amount" | "paid_on">[], cut: string, upTo?: string): number {
+  const end = card.cut_day ? cutAfter(cut, card.cut_day) : "9999-12-31";
+  const limit = upTo && upTo < end ? upTo : end;
+  const total = payments
+    .filter((p) => p.card_id === card.id && p.paid_on > cut && p.paid_on <= limit)
+    .reduce((s, p) => s + Number(p.amount), 0);
+  return round2(total);
+}
+
+export function payState(amount: number, paid: number): PayState {
+  if (amount <= 0 || paid >= amount - PAID_TOLERANCE) return "pagado";
+  return paid > 0 ? "parcial" : "pendiente";
+}
+
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+export type StatementInfo = {
+  amount: number;
+  /** Parte de mensualidades MSI. */
+  msi: number;
+  cut: string;
+  due: string;
+  /** Negativo si la fecha límite ya pasó. */
+  daysToDue: number;
+  /** Pagos registrados a este estado. */
+  paid: number;
+  /** Lo que falta por pagar (0 si ya está cubierto). */
+  remaining: number;
+  state: PayState;
+  /** Ya pasó la fecha límite y no está cubierto. */
+  overdue: boolean;
+};
+
 export type CardStatus = {
   card: Card;
   /** Lo gastado desde el último corte (aún no te lo cobran). */
@@ -166,8 +214,11 @@ export type CardStatus = {
   cycleStart: string; // día siguiente al último corte
   nextCut: string;
   daysToCut: number;
-  /** Estado de cuenta por pagar (cerrado en el último corte), si su fecha límite no ha pasado. `msi` es la parte de mensualidades. */
-  statement: { amount: number; msi: number; cut: string; due: string; daysToDue: number } | null;
+  /**
+   * Estado de cuenta del último corte: se muestra mientras su fecha límite no pase
+   * o, si ya pasó, mientras no esté cubierto con pagos registrados.
+   */
+  statement: StatementInfo | null;
   /** Próxima fecha límite (del estado cerrado o, si ya pasó, del ciclo actual). */
   nextDue: string;
   daysToNextDue: number;
@@ -179,13 +230,25 @@ export type CardStatus = {
   msiActive: MsiPlan[];
   /** Fracción del ciclo transcurrida, 0..1, para la barra. */
   cycleProgress: number;
-  /** Uso de la línea de crédito con lo gastado no pagado (aprox.), incluido el saldo MSI por cargar. */
+  /**
+   * Deuda real aproximada: estado del último corte + lo gastado desde el corte − pagos registrados
+   * desde el corte, más lo que falta por cargar de las compras a MSI.
+   */
+  debt: number;
+  /** Lo pagado desde el último corte. */
+  paidSinceCut: number;
+  /** Uso de la línea de crédito con la deuda real. */
   utilization: number | null;
   /** Hoy está a 3 días o menos del corte reciente: las compras se pagan hasta dentro de ~50 días. */
   goodTimeToBuy: boolean;
 };
 
-export function cardStatus(card: Card, expenses: Expense[], today: string): CardStatus | null {
+export function cardStatus(
+  card: Card,
+  expenses: Expense[],
+  today: string,
+  payments: Pick<CardPayment, "card_id" | "amount" | "paid_on">[] = [],
+): CardStatus | null {
   if (!card.cut_day || !card.payment_day) return null;
   const charges = chargesOf(card, expenses);
   const total = (from: string, toInclusive: string, onlyMsi = false) =>
@@ -200,11 +263,26 @@ export function cardStatus(card: Card, expenses: Expense[], today: string): Card
   const dueNext = paymentFor(next, card.payment_day);
 
   const cycleSpent = total(last, today);
-  const statement =
-    dueLast >= today
-      ? { amount: total(prev, last), msi: total(prev, last, true), cut: last, due: dueLast, daysToDue: daysBetween(today, dueLast) }
+  const lastAmount = round2(total(prev, last));
+  const paidSinceCut = paidToward(card, payments, last, today);
+  const remaining = Math.max(0, round2(lastAmount - paidSinceCut));
+  const state = payState(lastAmount, paidSinceCut);
+  const overdue = dueLast < today && state !== "pagado";
+  const statement: StatementInfo | null =
+    dueLast >= today || overdue
+      ? {
+          amount: lastAmount,
+          msi: total(prev, last, true),
+          cut: last,
+          due: dueLast,
+          daysToDue: daysBetween(today, dueLast),
+          paid: paidSinceCut,
+          remaining: state === "pagado" ? 0 : remaining,
+          state,
+          overdue,
+        }
       : null;
-  const nextDue = statement ? dueLast : dueNext;
+  const nextDue = dueLast >= today ? dueLast : dueNext;
 
   const msiActive = expenses
     .filter((e) => e.card_id === card.id && isMsi(e))
@@ -213,7 +291,8 @@ export function cardStatus(card: Card, expenses: Expense[], today: string): Card
     .sort((a, b) => a.endDate.localeCompare(b.endDate));
   // El banco aparta de tu línea todo lo que falta de cada compra a meses.
   const msiPending = msiActive.reduce((s, p) => s + p.remainingAmount, 0);
-  const owed = cycleSpent + (statement?.amount ?? 0) + msiPending;
+  // Lo de cortes anteriores se da por pagado; lo pagado de más baja lo del ciclo actual.
+  const debt = round2(Math.max(0, lastAmount + cycleSpent - paidSinceCut) + msiPending);
 
   return {
     card,
@@ -228,18 +307,26 @@ export function cardStatus(card: Card, expenses: Expense[], today: string): Card
     msiNextCut: total(today, next, true),
     msiActive,
     cycleProgress: Math.min(1, Math.max(0, daysBetween(last, today) / Math.max(1, daysBetween(last, next)))),
-    utilization: card.credit_limit ? owed / Number(card.credit_limit) : null,
+    debt,
+    paidSinceCut,
+    utilization: card.credit_limit ? debt / Number(card.credit_limit) : null,
     goodTimeToBuy: card.kind === "credito" && daysBetween(last, today) <= 3,
   };
 }
 
-export type StatementDue = { card: Card; cut: string; due: string; amount: number };
+export type StatementDue = { card: Card; cut: string; due: string; amount: number; paid: number; state: PayState };
 
 /**
  * Estados de cuenta cuya fecha límite cae en [from, toExclusive): lo que esa tarjeta te cobra en ese rango.
  * Necesita los gastos de la tarjeta desde ~2 meses antes de `from` (y las compras a MSI).
  */
-export function statementsDueBetween(card: Card, expenses: Expense[], from: string, toExclusive: string): StatementDue[] {
+export function statementsDueBetween(
+  card: Card,
+  expenses: Expense[],
+  from: string,
+  toExclusive: string,
+  payments: Pick<CardPayment, "card_id" | "amount" | "paid_on">[] = [],
+): StatementDue[] {
   if (card.kind !== "credito" || !card.cut_day || !card.payment_day) return [];
   const charges = chargesOf(card, expenses);
   const out: StatementDue[] = [];
@@ -250,7 +337,11 @@ export function statementsDueBetween(card: Card, expenses: Expense[], from: stri
     if (due < from) continue;
     const prev = cutBefore(cut, card.cut_day);
     const amount = charges.filter((c) => c.date > prev && c.date <= cut).reduce((s, c) => s + c.amount, 0);
-    if (amount > 0) out.push({ card, cut, due, amount: Math.round(amount * 100) / 100 });
+    if (amount > 0) {
+      const rounded = round2(amount);
+      const paid = paidToward(card, payments, cut);
+      out.push({ card, cut, due, amount: rounded, paid, state: payState(rounded, paid) });
+    }
   }
   return out;
 }

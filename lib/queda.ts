@@ -1,6 +1,6 @@
 import "server-only";
 import { statementsDueBetween } from "./cards";
-import { cardExpensesSince, getCards, incomesSince, spendingBetween } from "./db";
+import { cardExpensesSince, cardPaymentsSince, getCards, incomesSince, spendingBetween } from "./db";
 import { addDays, todayISO } from "./dates";
 import { incomePeriod, leftToSpend, type LeftToSpend } from "./income";
 
@@ -12,12 +12,13 @@ export async function computeLeft(today = todayISO()): Promise<LeftToSpend | nul
   const incomes = await incomesSince(addDays(today, -400));
   if (incomes.length === 0) return null;
   const period = incomePeriod(incomes, today);
-  const [spending, cards, cardExpenses] = await Promise.all([
+  const [spending, cards, cardExpenses, payments] = await Promise.all([
     spendingBetween(period.start, addDays(today, 1)),
     getCards(),
     cardExpensesSince(addDays(period.start, -70)),
+    cardPaymentsSince(addDays(period.start, -70)),
   ]);
-  const statements = cards.flatMap((c) => statementsDueBetween(c, cardExpenses, period.start, period.next));
+  const statements = cards.flatMap((c) => statementsDueBetween(c, cardExpenses, period.start, period.next, payments));
   return leftToSpend({
     incomes,
     spending: spending.map((e) => ({ ...e, amount: Number(e.amount) })),

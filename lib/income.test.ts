@@ -68,8 +68,9 @@ describe("cuánto me queda", () => {
       ],
       creditCardIds: [1],
       statements: [
-        { card: nu, cut: "2026-11-20", due: "2026-12-12", amount: 3400 },
-        { card: nu, cut: "2026-12-05", due: "2026-12-25", amount: 999 }, // vence después del próximo ingreso
+        // Ya pagado: igual se resta, porque ese dinero salió en este periodo.
+        { card: nu, cut: "2026-11-20", due: "2026-12-12", amount: 3400, paid: 3400, state: "pagado" },
+        { card: nu, cut: "2026-12-05", due: "2026-12-25", amount: 999, paid: 0, state: "pendiente" }, // vence después del próximo ingreso
       ],
       today: "2026-12-11",
     });

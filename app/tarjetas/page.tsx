@@ -1,11 +1,20 @@
+import { Trash2 } from "lucide-react";
 import { revalidatePath } from "next/cache";
 import { CardVisual } from "@/components/CardVisual";
 import { MsiList } from "@/components/MsiList";
 import { requireAuth } from "@/lib/auth";
-import { cardStatus, cardsLookbackStart } from "@/lib/cards";
-import { cardExpensesSince, deleteCard, getCards, upsertCard } from "@/lib/db";
-import { todayISO } from "@/lib/dates";
-import type { Card } from "@/lib/types";
+import { cardStatus, cardsLookbackStart, type CardStatus } from "@/lib/cards";
+import {
+  cardExpensesSince,
+  cardPaymentsSince,
+  deleteCard,
+  deleteCardPayment,
+  getCards,
+  insertCardPayment,
+  upsertCard,
+} from "@/lib/db";
+import { formatMoney, todayISO } from "@/lib/dates";
+import type { Card, CardPayment } from "@/lib/types";
 
 const COLORS = [
   { value: "#1F6F5C", label: "Verde" },
@@ -42,6 +51,88 @@ async function saveCard(formData: FormData) {
   });
   revalidatePath("/", "layout");
 }
+
+async function addPayment(formData: FormData) {
+  "use server";
+  await requireAuth();
+  const cardId = Number(formData.get("card_id"));
+  const amount = Math.round(Number(formData.get("amount")) * 100) / 100;
+  const today = todayISO();
+  const date = String(formData.get("paid_on") ?? "");
+  const paidOn = /^\d{4}-\d{2}-\d{2}$/.test(date) && date <= today ? date : today;
+  if (!cardId || !(amount > 0) || amount >= 10_000_000) return;
+  await insertCardPayment({ card_id: cardId, amount, paid_on: paidOn, source: "web" });
+  revalidatePath("/", "layout");
+}
+
+async function removePayment(formData: FormData) {
+  "use server";
+  await requireAuth();
+  const id = Number(formData.get("id"));
+  if (id) await deleteCardPayment(id);
+  revalidatePath("/", "layout");
+}
+
+function PaymentsPanel({ status, payments, today }: { status: CardStatus; payments: CardPayment[]; today: string }) {
+  const st = status.statement;
+  const owes = st && st.amount > 0 && st.state !== "pagado" ? st : null;
+  return (
+    <div className="panel">
+      <div className="space-y-3 p-4">
+        <h3 className="text-sm font-semibold">Pagos a la tarjeta</h3>
+        {owes && (
+          <form action={addPayment}>
+            <input type="hidden" name="card_id" value={status.card.id} />
+            <input type="hidden" name="amount" value={owes.remaining} />
+            <input type="hidden" name="paid_on" value={today} />
+            <button className="btn w-full">
+              Ya pagué {owes.state === "parcial" ? "lo que falta" : "el total"}: {formatMoney(owes.remaining)}
+            </button>
+          </form>
+        )}
+        <details>
+          <summary className="flex min-h-11 cursor-pointer items-center text-sm font-medium text-accent">
+            {owes ? "Pagué otro monto" : "Registrar un pago"}
+          </summary>
+          <form action={addPayment} className="mt-2 grid grid-cols-2 gap-3">
+            <input type="hidden" name="card_id" value={status.card.id} />
+            <label className="flex flex-col gap-1 text-sm">
+              <span className="text-ink-2">Monto</span>
+              <input name="amount" type="number" inputMode="decimal" min="0.01" step="0.01" required className="field" />
+            </label>
+            <label className="flex flex-col gap-1 text-sm">
+              <span className="text-ink-2">Fecha</span>
+              <input name="paid_on" type="date" defaultValue={today} max={today} required className="field" />
+            </label>
+            <button className="btn col-span-2">Registrar pago</button>
+          </form>
+        </details>
+        <p className="text-xs text-ink-2">Los pagos no cuentan como gasto: abonan a lo que ya gastaste con la tarjeta.</p>
+      </div>
+      {payments.length > 0 && (
+        <ul className="divide-y divide-line border-t border-line">
+          {payments.map((p) => (
+            <li key={p.id} className="flex items-center gap-3 px-4 py-1">
+              <span className="flex-1 text-sm">
+                <span className="tabular font-medium">{formatMoney(Number(p.amount))}</span>
+                <span className="text-ink-2"> · {shortDate(p.paid_on)}</span>
+              </span>
+              <form action={removePayment}>
+                <input type="hidden" name="id" value={p.id} />
+                <button className="grid min-h-11 min-w-11 place-items-center text-ink-2" aria-label={`Borrar pago de ${formatMoney(Number(p.amount))}`}>
+                  <Trash2 size={18} aria-hidden />
+                </button>
+              </form>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+const MONTHS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+const shortDate = (iso: string) => `${Number(iso.slice(8))} ${MONTHS[Number(iso.slice(5, 7)) - 1]}`;
 
 async function removeCard(formData: FormData) {
   "use server";
@@ -115,23 +206,31 @@ function CardForm({ card, submitLabel }: { card?: Card; submitLabel: string }) {
 export default async function TarjetasPage() {
   await requireAuth();
   const today = todayISO();
-  const [cards, expenses] = await Promise.all([getCards(), cardExpensesSince(cardsLookbackStart(today))]);
+  const lookback = cardsLookbackStart(today);
+  const [cards, expenses, payments] = await Promise.all([
+    getCards(),
+    cardExpensesSince(lookback),
+    cardPaymentsSince(lookback),
+  ]);
 
   return (
     <div className="flex flex-col gap-8">
       <div>
         <h1 className="text-xl font-semibold">Tarjetas</h1>
         <p className="mt-1 text-sm text-ink-2">
-          Con el día de corte y de pago te digo cuánto pagar y cuándo, y el bot te avisa 3 días antes.
+          Con el día de corte y de pago te digo cuánto pagar y cuándo, y el bot te avisa 3 días antes. Cuando registras el pago, deja de avisarte.
         </p>
       </div>
 
       {cards.map((card) => {
-        const status = cardStatus(card, expenses, today);
+        const status = cardStatus(card, expenses, today, payments);
         return (
         <section key={card.id} aria-label={card.name} className="flex flex-col gap-3">
           <CardVisual card={card} status={status} />
           {status && <MsiList status={status} />}
+          {status && card.kind === "credito" && (
+            <PaymentsPanel status={status} payments={payments.filter((p) => p.card_id === card.id)} today={today} />
+          )}
           {card.kind === "credito" && (!card.cut_day || !card.payment_day) && (
             <p className="px-1 text-sm text-warn">Falta el día de corte o de pago para calcular tus pagos.</p>
           )}

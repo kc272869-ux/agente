@@ -1,9 +1,10 @@
-import { allowedChatIds, cardStatuses, shortDate } from "@/lib/bot";
+import { allowedChatIds, cardStatuses, PAY_HINT, shortDate } from "@/lib/bot";
 import { formatMoney, todayISO } from "@/lib/dates";
 import { escapeHtml, sendMessage } from "@/lib/telegram";
 
 /**
  * Corre cada mañana (vercel.json). Avisa por Telegram de pagos próximos y cortes de hoy.
+ * Un estado de cuenta ya cubierto con pagos registrados no se recuerda.
  * También mantiene activo el proyecto de Supabase free (consulta diaria).
  */
 export async function GET(req: Request) {
@@ -15,19 +16,27 @@ export async function GET(req: Request) {
   const today = todayISO();
   const statuses = await cardStatuses(today);
   const notes: string[] = [];
+  let paymentReminder = false;
 
   for (const s of statuses) {
     const name = escapeHtml(s.card.name);
-    if (s.statement && s.statement.amount > 0 && [3, 1, 0].includes(s.statement.daysToDue)) {
-      const when = s.statement.daysToDue === 0 ? "hoy" : s.statement.daysToDue === 1 ? "mañana" : `el ${shortDate(s.statement.due)}`;
-      notes.push(`<b>Pago de ${name}</b>: ${formatMoney(s.statement.amount)} vence ${when}.`);
+    const st = s.statement;
+    if (st && st.amount > 0 && st.state !== "pagado" && [3, 1, 0].includes(st.daysToDue)) {
+      const when = st.daysToDue === 0 ? "hoy" : st.daysToDue === 1 ? "mañana" : `el ${shortDate(st.due)}`;
+      const what =
+        st.state === "parcial"
+          ? `faltan ${formatMoney(st.remaining)} de ${formatMoney(st.amount)}`
+          : `${formatMoney(st.amount)}`;
+      notes.push(`<b>Pago de ${name}</b>: ${what}, vence ${when}.`);
+      paymentReminder = true;
     }
-    if (s.statement && s.statement.cut === today) {
+    if (st && st.cut === today) {
       notes.push(
-        `<b>Hoy cortó ${name}</b>. Este periodo gastaste ${formatMoney(s.statement.amount)}; págalo antes del ${shortDate(s.statement.due)}.`,
+        `<b>Hoy cortó ${name}</b>. Este periodo gastaste ${formatMoney(st.amount)}; págalo antes del ${shortDate(st.due)}.`,
       );
     }
   }
+  if (paymentReminder) notes.push(PAY_HINT);
 
   if (notes.length) {
     for (const chatId of allowedChatIds()) await sendMessage(Number(chatId), notes.join("\n\n"));

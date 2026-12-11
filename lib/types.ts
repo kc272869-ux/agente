@@ -68,6 +68,17 @@ export type Income = {
   created_at: string;
 };
 
+/** Pago a una tarjeta de crédito. No es un gasto: abona a lo que ya gastaste con ella. */
+export type CardPayment = {
+  id: number;
+  card_id: number;
+  amount: number;
+  paid_on: string; // YYYY-MM-DD
+  raw_text: string | null;
+  source: string;
+  created_at: string;
+};
+
 /** Resultado del parser, antes de resolver la categoría a un id. */
 export type ParsedExpense = {
   amount: number;

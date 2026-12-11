@@ -1,4 +1,5 @@
-import type { CardStatus } from "@/lib/cards";
+import { CircleCheck } from "lucide-react";
+import type { CardStatus, StatementInfo } from "@/lib/cards";
 import { formatMoney } from "@/lib/dates";
 import type { Card } from "@/lib/types";
 
@@ -39,17 +40,49 @@ export function CardVisual({ card, status }: { card: Card; status: CardStatus | 
   );
 }
 
+function StatementLine({ st }: { st: StatementInfo }) {
+  if (st.state === "pagado") {
+    return (
+      <p className="flex items-center gap-1.5 text-sm text-accent">
+        <CircleCheck size={16} aria-hidden />
+        <span>
+          Pagaste completo el corte del {short(st.cut)} (<span className="tabular">{formatMoney(st.amount)}</span>)
+        </span>
+      </p>
+    );
+  }
+  if (st.overdue) {
+    return (
+      <p className="text-sm font-semibold text-danger">
+        Venció el {short(st.due)} y faltan <span className="tabular">{formatMoney(st.remaining)}</span>
+        {st.paid > 0 && <span className="font-normal"> de {formatMoney(st.amount)}</span>}
+      </p>
+    );
+  }
+  const urgent = st.daysToDue <= 3;
+  if (st.state === "parcial") {
+    return (
+      <p className={`text-sm ${urgent ? "font-semibold text-danger" : ""}`}>
+        Pago parcial: faltan <span className="tabular font-semibold">{formatMoney(st.remaining)}</span> de{" "}
+        <span className="tabular">{formatMoney(st.amount)}</span>, antes del {short(st.due)}, {inDays(st.daysToDue)}
+      </p>
+    );
+  }
+  return (
+    <p className={`text-sm ${urgent ? "font-semibold text-danger" : ""}`}>
+      Paga <span className="tabular font-semibold">{formatMoney(st.amount)}</span> antes del {short(st.due)}, {inDays(st.daysToDue)}
+    </p>
+  );
+}
+
 function CycleBar({ status: s }: { status: CardStatus }) {
   const due = s.statement && s.statement.amount > 0 ? s.statement : null;
-  const urgent = due && due.daysToDue <= 3;
   return (
     <div className="mt-3 space-y-3 px-1">
       {due ? (
         <div>
-          <p className={`text-sm ${urgent ? "font-semibold text-danger" : ""}`}>
-            Paga <span className="tabular font-semibold">{formatMoney(due.amount)}</span> antes del {short(due.due)}, {inDays(due.daysToDue)}
-          </p>
-          {due.msi > 0 && (
+          <StatementLine st={due} />
+          {due.msi > 0 && due.state !== "pagado" && (
             <p className="text-sm text-ink-2">
               Incluye <span className="tabular">{formatMoney(due.msi)}</span> de MSI
             </p>
@@ -57,6 +90,11 @@ function CycleBar({ status: s }: { status: CardStatus }) {
         </div>
       ) : (
         <p className="text-sm text-ink-2">Sin pago pendiente de este corte. Siguiente pago el {short(s.nextDue)}.</p>
+      )}
+      {s.card.kind === "credito" && (
+        <p className="text-sm text-ink-2">
+          Deuda aprox.: <span className="tabular text-ink">{formatMoney(s.debt)}</span>
+        </p>
       )}
 
       <div>
