@@ -148,7 +148,44 @@ summary::-webkit-details-marker {
   display: none;
 }
 
+/* Hoja inferior (dialog) */
+.sheet {
+  margin: auto auto 0;
+  width: 100%;
+  max-width: 36rem;
+  max-height: 92dvh;
+  padding: 0;
+  border: 0;
+  border-radius: 22px 22px 0 0;
+  background: var(--paper);
+  color: var(--ink);
+  overscroll-behavior: contain;
+}
+.sheet::backdrop {
+  background: rgb(0 0 0 / 0.45);
+}
+.sheet-body {
+  max-height: 92dvh;
+  overflow-y: auto;
+}
+
 @media (prefers-reduced-motion: no-preference) {
+  .sheet[open] {
+    animation: sheet-up 340ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .sheet[open]::backdrop {
+    animation: fade-in 220ms ease-out;
+  }
+  @keyframes sheet-up {
+    from {
+      transform: translateY(100%);
+    }
+  }
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+  }
   .print-in {
     animation: print-in 520ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
     transform-origin: top;

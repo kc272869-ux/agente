@@ -1,7 +1,10 @@
 import { Trash2 } from "lucide-react";
 import { revalidatePath } from "next/cache";
-import { CardVisual } from "@/components/CardVisual";
 import { MsiList } from "@/components/MsiList";
+import { CardCycle } from "@/components/wallet/CardCycle";
+import { CARD_COLORS, CardEditor } from "@/components/wallet/CardEditor";
+import { CardFace, type CardTag } from "@/components/wallet/CardFace";
+import { Wallet, type WalletItem } from "@/components/wallet/Wallet";
 import { requireAuth } from "@/lib/auth";
 import { cardStatus, cardsLookbackStart, type CardStatus } from "@/lib/cards";
 import {
@@ -16,14 +19,10 @@ import {
 import { formatMoney, todayISO } from "@/lib/dates";
 import type { Card, CardPayment } from "@/lib/types";
 
-const COLORS = [
-  { value: "#1F6F5C", label: "Verde" },
-  { value: "#24408E", label: "Azul" },
-  { value: "#6B2FA0", label: "Morado" },
-  { value: "#A3262A", label: "Rojo" },
-  { value: "#C46A12", label: "Naranja" },
-  { value: "#2B2F36", label: "Grafito" },
-];
+const MONTHS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+const shortDate = (iso: string) => `${Number(iso.slice(8))} ${MONTHS[Number(iso.slice(5, 7)) - 1]}`;
+const wholeMoney = (n: number) =>
+  new Intl.NumberFormat("es-MX", { style: "currency", currency: "MXN", maximumFractionDigits: 0 }).format(n);
 
 function day(v: FormDataEntryValue | null): number | null {
   const n = Number(v);
@@ -38,6 +37,7 @@ async function saveCard(formData: FormData) {
   const last4 = String(formData.get("last4") ?? "").trim();
   const limit = Number(formData.get("credit_limit"));
   const kind = formData.get("kind") === "debito" ? "debito" : "credito";
+  const color = String(formData.get("color") ?? "");
   await upsertCard({
     id: Number(formData.get("id")) || undefined,
     name,
@@ -47,8 +47,16 @@ async function saveCard(formData: FormData) {
     cut_day: kind === "credito" ? day(formData.get("cut_day")) : null,
     payment_day: kind === "credito" ? day(formData.get("payment_day")) : null,
     credit_limit: kind === "credito" && limit > 0 ? limit : null,
-    color: String(formData.get("color") ?? COLORS[0].value),
+    color: /^#[0-9a-f]{6}$/i.test(color) ? color : CARD_COLORS[0].value,
   });
+  revalidatePath("/", "layout");
+}
+
+async function removeCard(formData: FormData) {
+  "use server";
+  await requireAuth();
+  const id = Number(formData.get("id"));
+  if (id) await deleteCard(id); // sus gastos se conservan, sin tarjeta
   revalidatePath("/", "layout");
 }
 
@@ -71,6 +79,19 @@ async function removePayment(formData: FormData) {
   const id = Number(formData.get("id"));
   if (id) await deleteCardPayment(id);
   revalidatePath("/", "layout");
+}
+
+/** Lo que dice la etiqueta de arriba a la derecha: lo primero que ves con las tarjetas apiladas. */
+function tagFor(card: Card, status: CardStatus | null): CardTag | null {
+  if (card.kind === "debito") return null;
+  if (!status) return { text: "Falta día de corte", tone: "alert" };
+  const st = status.statement;
+  if (st && st.amount > 0) {
+    if (st.state === "pagado") return { text: "Pagada", tone: "ok" };
+    if (st.overdue) return { text: `Venció · ${wholeMoney(st.remaining)}`, tone: "alert" };
+    return { text: `Paga ${wholeMoney(st.remaining)} · ${shortDate(st.due)}`, tone: st.daysToDue <= 3 ? "alert" : "plain" };
+  }
+  return null;
 }
 
 function PaymentsPanel({ status, payments, today }: { status: CardStatus; payments: CardPayment[]; today: string }) {
@@ -131,75 +152,60 @@ function PaymentsPanel({ status, payments, today }: { status: CardStatus; paymen
   );
 }
 
-const MONTHS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
-const shortDate = (iso: string) => `${Number(iso.slice(8))} ${MONTHS[Number(iso.slice(5, 7)) - 1]}`;
-
-async function removeCard(formData: FormData) {
-  "use server";
-  await requireAuth();
-  const id = Number(formData.get("id"));
-  if (id) await deleteCard(id); // sus gastos se conservan, sin tarjeta
-  revalidatePath("/", "layout");
+function CardDetail({ card, status, payments, today }: { card: Card; status: CardStatus | null; payments: CardPayment[]; today: string }) {
+  if (card.kind === "debito") {
+    return (
+      <p className="panel p-4 text-sm text-ink-2">
+        Es de débito: lo que pagas con ella sale directo de tu cuenta y cuenta como gasto el mismo día.
+      </p>
+    );
+  }
+  if (!status) {
+    return (
+      <p className="panel p-4 text-sm text-warn">
+        Falta el día de corte o de pago. Agrégalos en Editar tarjeta y te digo cuánto pagar y cuándo.
+      </p>
+    );
+  }
+  return (
+    <>
+      <CardCycle status={status} />
+      <PaymentsPanel status={status} payments={payments} today={today} />
+      <MsiList status={status} />
+    </>
+  );
 }
 
-function CardForm({ card, submitLabel }: { card?: Card; submitLabel: string }) {
+/** Vista con todas las tarjetas: deuda total y lo próximo por pagar. */
+function Overview({ statuses }: { statuses: CardStatus[] }) {
+  const credit = statuses.filter((s) => s.card.kind === "credito");
+  if (credit.length === 0) {
+    return <p className="px-1 text-center text-sm text-ink-2">Toca una tarjeta para ver su detalle o editarla.</p>;
+  }
+  const debt = credit.reduce((s, c) => s + c.debt, 0);
+  const upcoming = credit
+    .filter((s) => s.statement && s.statement.amount > 0 && s.statement.state !== "pagado")
+    .sort((a, b) => a.statement!.daysToDue - b.statement!.daysToDue);
   return (
-    <form action={saveCard} className="grid grid-cols-2 gap-3">
-      {card && <input type="hidden" name="id" value={card.id} />}
-      <label className="col-span-2 flex flex-col gap-1 text-sm">
-        <span className="text-ink-2">Cómo la llamas</span>
-        <input name="name" defaultValue={card?.name} placeholder="Nu, BBVA Azul…" className="field" required />
-      </label>
-      <label className="flex flex-col gap-1 text-sm">
-        <span className="text-ink-2">Banco</span>
-        <input name="bank" defaultValue={card?.bank ?? ""} className="field" />
-      </label>
-      <label className="flex flex-col gap-1 text-sm">
-        <span className="text-ink-2">Últimos 4 dígitos</span>
-        <input name="last4" defaultValue={card?.last4 ?? ""} inputMode="numeric" pattern="\d{4}" maxLength={4} className="field" />
-      </label>
-      <label className="flex flex-col gap-1 text-sm">
-        <span className="text-ink-2">Tipo</span>
-        <select name="kind" defaultValue={card?.kind ?? "credito"} className="field">
-          <option value="credito">Crédito</option>
-          <option value="debito">Débito</option>
-        </select>
-      </label>
-      <label className="flex flex-col gap-1 text-sm">
-        <span className="text-ink-2">Límite de crédito</span>
-        <input name="credit_limit" type="number" inputMode="numeric" min="0" defaultValue={card?.credit_limit ?? ""} className="field" />
-      </label>
-      <label className="flex flex-col gap-1 text-sm">
-        <span className="text-ink-2">Día de corte</span>
-        <input name="cut_day" type="number" inputMode="numeric" min="1" max="31" defaultValue={card?.cut_day ?? ""} className="field" />
-      </label>
-      <label className="flex flex-col gap-1 text-sm">
-        <span className="text-ink-2">Día límite de pago</span>
-        <input name="payment_day" type="number" inputMode="numeric" min="1" max="31" defaultValue={card?.payment_day ?? ""} className="field" />
-      </label>
-      <fieldset className="col-span-2">
-        <legend className="mb-1.5 text-sm text-ink-2">Color</legend>
-        <div className="flex gap-2.5">
-          {COLORS.map((c) => (
-            <label key={c.value} className="relative">
-              <input
-                type="radio"
-                name="color"
-                value={c.value}
-                defaultChecked={(card?.color ?? COLORS[0].value).toUpperCase() === c.value}
-                className="peer sr-only"
-              />
-              <span
-                className="block size-9 rounded-full ring-offset-2 ring-offset-surface peer-checked:ring-2 peer-checked:ring-ink peer-focus-visible:ring-2 peer-focus-visible:ring-accent"
-                style={{ background: c.value }}
-              />
-              <span className="sr-only">{c.label}</span>
-            </label>
+    <section className="panel p-4" aria-labelledby="deuda">
+      <h2 id="deuda" className="text-sm text-ink-2">Deuda en tus tarjetas de crédito</h2>
+      <p className="tabular text-3xl font-semibold tracking-tight">{formatMoney(debt)}</p>
+      {upcoming.length > 0 ? (
+        <ul className="mt-3 space-y-1 border-t border-line pt-3 text-sm">
+          {upcoming.map((s) => (
+            <li key={s.card.id} className="flex justify-between gap-3">
+              <span className={s.statement!.overdue || s.statement!.daysToDue <= 3 ? "font-medium text-danger" : "text-ink-2"}>
+                {s.card.name}, {s.statement!.overdue ? "venció el" : "antes del"} {shortDate(s.statement!.due)}
+              </span>
+              <span className="tabular">{formatMoney(s.statement!.remaining)}</span>
+            </li>
           ))}
-        </div>
-      </fieldset>
-      <button className="btn col-span-2">{submitLabel}</button>
-    </form>
+        </ul>
+      ) : (
+        <p className="mt-1 text-sm text-ink-2">No tienes pagos pendientes de tus cortes.</p>
+      )}
+      <p className="mt-3 text-xs text-ink-2">Toca una tarjeta para ver su detalle, registrar pagos o editarla.</p>
+    </section>
   );
 }
 
@@ -213,47 +219,31 @@ export default async function TarjetasPage() {
     cardPaymentsSince(lookback),
   ]);
 
-  return (
-    <div className="flex flex-col gap-8">
-      <div>
-        <h1 className="text-xl font-semibold">Tarjetas</h1>
-        <p className="mt-1 text-sm text-ink-2">
-          Con el día de corte y de pago te digo cuánto pagar y cuándo, y el bot te avisa 3 días antes. Cuando registras el pago, deja de avisarte.
-        </p>
-      </div>
+  const statuses: CardStatus[] = [];
+  const items: WalletItem[] = cards.map((card) => {
+    const status = cardStatus(card, expenses, today, payments);
+    if (status) statuses.push(status);
+    return {
+      id: card.id,
+      name: card.name,
+      face: (
+        <CardFace
+          name={card.name}
+          bank={card.bank}
+          last4={card.last4}
+          kind={card.kind}
+          color={card.color}
+          tag={tagFor(card, status)}
+          debt={card.kind === "credito" ? (status?.debt ?? null) : null}
+          utilization={status?.utilization ?? null}
+        />
+      ),
+      detail: (
+        <CardDetail card={card} status={status} payments={payments.filter((p) => p.card_id === card.id)} today={today} />
+      ),
+      editor: <CardEditor card={card} save={saveCard} remove={removeCard} />,
+    };
+  });
 
-      {cards.map((card) => {
-        const status = cardStatus(card, expenses, today, payments);
-        return (
-        <section key={card.id} aria-label={card.name} className="flex flex-col gap-3">
-          <CardVisual card={card} status={status} />
-          {status && <MsiList status={status} />}
-          {status && card.kind === "credito" && (
-            <PaymentsPanel status={status} payments={payments.filter((p) => p.card_id === card.id)} today={today} />
-          )}
-          {card.kind === "credito" && (!card.cut_day || !card.payment_day) && (
-            <p className="px-1 text-sm text-warn">Falta el día de corte o de pago para calcular tus pagos.</p>
-          )}
-          <details className="panel">
-            <summary className="cursor-pointer px-4 py-3 text-sm font-medium">Editar tarjeta</summary>
-            <div className="space-y-4 border-t border-line p-4">
-              <CardForm card={card} submitLabel="Guardar cambios" />
-              <form action={removeCard}>
-                <input type="hidden" name="id" value={card.id} />
-                <button className="text-sm font-medium text-danger">Eliminar tarjeta</button>
-              </form>
-            </div>
-          </details>
-        </section>
-        );
-      })}
-
-      <section className="panel p-4" aria-labelledby="nueva">
-        <h2 id="nueva" className="mb-3 text-base font-semibold">
-          {cards.length ? "Agregar otra tarjeta" : "Agrega tu primera tarjeta"}
-        </h2>
-        <CardForm submitLabel="Agregar tarjeta" />
-      </section>
-    </div>
-  );
+  return <Wallet items={items} adder={<CardEditor save={saveCard} />} overview={<Overview statuses={statuses} />} />;
 }
