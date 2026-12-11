@@ -63,6 +63,8 @@ export function escapeHtml(s: string): string {
 }
 
 export type TgAudio = { file_id: string; duration: number; mime_type?: string; file_size?: number };
+export type TgPhotoSize = { file_id: string; width: number; height: number; file_size?: number };
+export type TgDocument = { file_id: string; file_name?: string; mime_type?: string; file_size?: number };
 
 // Tipos mínimos de los updates que usamos.
 export type TgUpdate = {
@@ -74,6 +76,9 @@ export type TgUpdate = {
     caption?: string;
     voice?: TgAudio;
     audio?: TgAudio & { title?: string };
+    /** Mismas fotos en varios tamaños, de menor a mayor. */
+    photo?: TgPhotoSize[];
+    document?: TgDocument;
   };
   callback_query?: {
     id: string;

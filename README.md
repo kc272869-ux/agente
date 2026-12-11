@@ -17,6 +17,8 @@ Telegram ──webhook──► /api/telegram (Next.js en Vercel)
   para cambiar categoría o método, o para borrarlo. Si corriges la categoría, el bot recuerda ese comercio.
   También acepta notas de voz (hasta 2 minutos): Gemini las transcribe, el bot responde "Escuché: ..." y
   el texto sigue el mismo camino que un mensaje escrito. Sin Gemini o sin cuota, pide que lo escribas.
+  Con la foto de un ticket registra **un** gasto por el total (comercio, fecha y categoría salen del ticket);
+  el texto de la foto ("con la nu", "a 3 msi") decide tarjeta y meses. Si no se lee, pide el monto por texto.
 - **Web**: resumen mensual (total, comparación con el mes anterior, gasto por día, categorías con presupuesto),
   tabla editable con filtros, exportación a CSV, captura rápida y presupuestos por categoría.
 

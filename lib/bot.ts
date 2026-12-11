@@ -13,9 +13,11 @@ import {
   updateExpense,
 } from "./db";
 import { addDays, formatMoney, monthLabel, monthStart, nextMonthStart, todayISO, weekStart } from "./dates";
-import { ingestText } from "./ingest";
-import { audioTypeFromPath, checkAudio, MAX_AUDIO_SECONDS } from "./media";
+import { ingestText, saveParsed } from "./ingest";
+import { audioTypeFromPath, checkAudio, checkImage, MAX_AUDIO_SECONDS } from "./media";
+import { readReceipt } from "./parser/receipt";
 import { transcribeAudio } from "./parser/transcribe";
+import { captionHints, mergeReceipt } from "./receipt";
 import type { SpendItem } from "./spending";
 import { byCategory, sum } from "./summaries";
 import {
@@ -40,7 +42,7 @@ const HELP = [
   "<i>café 45 y pan 30</i>",
   "<i>tv 12,000 a 12 msi con la nu</i>",
   "",
-  "También puedes mandarme una nota de voz.",
+  "También puedes mandarme una nota de voz o la foto de un ticket (con texto si quieres: <i>con la nu</i>).",
   "",
   "/hoy  gastos de hoy",
   "/semana  resumen de la semana",
@@ -282,9 +284,60 @@ async function handleVoice(chatId: number, msg: NonNullable<TgUpdate["message"]>
   return handleText(chatId, heard.text, "voz");
 }
 
+const PHOTO_PROBLEMS: Record<string, string> = {
+  "muy-pesada": "La imagen es muy pesada. Mándala como foto normal, no como archivo.",
+  formato: "No puedo leer ese formato de imagen. Mándala como foto.",
+  "sin-ia": "Para leer tickets necesito Gemini y no está configurado.",
+  fallo: "No pude leer el ticket; puede que se haya acabado la cuota gratis de Gemini por hoy.",
+};
+const ASK_AMOUNT = "Mándame el total por texto, por ejemplo: <i>oxxo 245 con la nu</i>";
+
+/** Foto de un ticket → un solo gasto por el total. El texto de la foto sirve de pista. */
+async function handlePhoto(chatId: number, msg: NonNullable<TgUpdate["message"]>) {
+  const check = checkImage(msg.photo, msg.document);
+  if (!check) return sendMessage(chatId, `Solo puedo leer tickets en foto. ${ASK_AMOUNT}`);
+  const caption = msg.caption?.trim();
+  if (!check.ok) return sendMessage(chatId, `${PHOTO_PROBLEMS[check.reason]} ${ASK_AMOUNT}`);
+
+  await sendTyping(chatId);
+  const today = todayISO();
+  const [cats, cards] = await Promise.all([getCategories(), getCards()]);
+  const hints = captionHints(caption, cards);
+
+  let result: Awaited<ReturnType<typeof readReceipt>>;
+  try {
+    const file = await downloadFile(check.fileId);
+    result = await readReceipt(file.data, check.mediaType, cats.map((c) => c.name), today, caption);
+  } catch (err) {
+    console.error("No se pudo descargar la foto:", err);
+    result = { ok: false, reason: "fallo" };
+  }
+
+  const read = result.ok ? result.read : null;
+  const parsed = mergeReceipt(read, hints, cats.map((c) => c.name), cards, today);
+  if (!parsed) {
+    const why = !result.ok ? PHOTO_PROBLEMS[result.reason] : "No alcancé a leer el total del ticket.";
+    return sendMessage(chatId, `${why} ${ASK_AMOUNT}`);
+  }
+
+  const fromTicket = read?.legible && read.total != null && read.total > 0;
+  await sendMessage(
+    chatId,
+    fromTicket
+      ? `Leí el ticket${parsed.merchant ? ` de <b>${escapeHtml(parsed.merchant)}</b>` : ""}: total ${formatMoney(parsed.amount)}${parsed.date !== today ? `, del ${dateLabel(parsed.date, today)}` : ""}.`
+      : `No pude leer el ticket, así que usé el monto que escribiste: ${formatMoney(parsed.amount)}.`,
+  );
+  const rawText = caption ? `[foto] ${caption}` : "[foto de ticket]";
+  return replySaved(chatId, await saveParsed([parsed], rawText, "foto", cats, cards));
+}
+
 async function handleText(chatId: number, text: string, source: "telegram" | "voz" = "telegram") {
   await sendTyping(chatId);
-  const { saved, cats, cards, askMsi } = await ingestText(text, source);
+  return replySaved(chatId, await ingestText(text, source));
+}
+
+/** Responde con cada gasto guardado, sus botones y el aviso de presupuesto. */
+async function replySaved(chatId: number, { saved, cats, cards, askMsi }: Awaited<ReturnType<typeof saveParsed>>) {
   if (saved.length === 0) {
     return sendMessage(chatId, "No encontré ningún gasto en tu mensaje. Por ejemplo: <i>gasté 150 en tacos en efectivo</i>");
   }
@@ -382,8 +435,9 @@ export async function handleUpdate(update: TgUpdate) {
     if (update.callback_query) return await handleCallback(update.callback_query);
     const msg = update.message;
     if (msg?.voice || msg?.audio) return await handleVoice(chatId, msg);
+    if (msg?.photo || msg?.document) return await handlePhoto(chatId, msg);
     const text = msg?.text?.trim();
-    if (!text) return await sendMessage(chatId, "Entiendo mensajes escritos y notas de voz.");
+    if (!text) return await sendMessage(chatId, "Entiendo mensajes escritos, notas de voz y fotos de tickets.");
     if (text.startsWith("/")) return await handleCommand(chatId, text);
     return await handleText(chatId, text);
   } catch (err) {

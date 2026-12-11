@@ -2,12 +2,23 @@ import "server-only";
 import { getCards, getCategories, getMerchantRule, insertExpenses } from "./db";
 import { todayISO } from "./dates";
 import { parseExpenses } from "./parser";
+import type { Card, Category, ParsedExpense } from "./types";
 
-/** Texto libre → gastos guardados. Lo usan el bot y la captura rápida de la web. */
-export async function ingestText(text: string, source: "telegram" | "web" | "voz") {
+export type IngestSource = "telegram" | "web" | "voz" | "foto";
+
+/** Texto libre → gastos guardados. Lo usan el bot (texto y voz) y la captura rápida de la web. */
+export async function ingestText(text: string, source: IngestSource) {
   const [cats, cards] = await Promise.all([getCategories(), getCards()]);
   const { expenses: parsed, engine } = await parseExpenses(text, cats.map((c) => c.name), todayISO(), cards);
-  if (parsed.length === 0) return { saved: [], cats, cards, engine, askMsi: [] as number[] };
+  return { ...(await saveParsed(parsed, text, source, cats, cards)), engine };
+}
+
+/**
+ * Guarda gastos ya interpretados (de texto, voz o un ticket):
+ * aplica lo aprendido por comercio, resuelve la tarjeta y marca los "a meses" sin plazo.
+ */
+export async function saveParsed(parsed: ParsedExpense[], rawText: string, source: IngestSource, cats: Category[], cards: Card[]) {
+  if (parsed.length === 0) return { saved: [], cats, cards, askMsi: [] as number[] };
 
   const creditCards = cards.filter((c) => c.kind === "credito");
   const debitCards = cards.filter((c) => c.kind === "debito");
@@ -34,8 +45,8 @@ export async function ingestText(text: string, source: "telegram" | "web" | "voz
       };
     }),
   );
-  const saved = await insertExpenses(items, text, source);
+  const saved = await insertExpenses(items, rawText, source);
   // Dijo "a meses" sin decir cuántos: se guarda normal y el bot pregunta el plazo.
   const askMsi = saved.filter((_, i) => items[i].msi_months === 0).map((e) => e.id);
-  return { saved, cats, cards, engine, askMsi };
+  return { saved, cats, cards, askMsi };
 }
