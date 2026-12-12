@@ -1,16 +1,30 @@
 import "server-only";
-import { getCards, getCategories, getMerchantRule, insertExpenses } from "./db";
+import { getCards, getCategories, getLoans, getMerchantRule, insertExpenses } from "./db";
 import { todayISO } from "./dates";
+import { loanBalances } from "./loans";
 import { parseExpenses } from "./parser";
 import type { Card, Category, ParsedExpense } from "./types";
 
-export type IngestSource = "telegram" | "web" | "voz" | "foto";
+export type IngestSource = "telegram" | "web" | "voz" | "foto" | "atajo";
 
-/** Texto libre → gastos guardados. Lo usan el bot (texto y voz) y la captura rápida de la web. */
+/** Personas con préstamos abiertos (si aún no existe la tabla, ninguna). */
+export async function openLoanPeople(): Promise<string[]> {
+  try {
+    return loanBalances(await getLoans()).map((b) => b.person);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Texto libre → lo que la IA entendió, con los gastos ya guardados.
+ * Ingresos, pagos de tarjeta, préstamos y preguntas se regresan para que quien llama decida qué hacer.
+ */
 export async function ingestText(text: string, source: IngestSource) {
-  const [cats, cards] = await Promise.all([getCategories(), getCards()]);
-  const { expenses: parsed, incomes, cardPayments, engine } = await parseExpenses(text, cats.map((c) => c.name), todayISO(), cards);
-  return { ...(await saveParsed(parsed, text, source, cats, cards)), incomes, cardPayments, engine };
+  const [cats, cards, people] = await Promise.all([getCategories(), getCards(), openLoanPeople()]);
+  const parsed = await parseExpenses(text, cats.map((c) => c.name), todayISO(), cards, people);
+  const { expenses, ...rest } = parsed;
+  return { ...(await saveParsed(expenses, text, source, cats, cards)), ...rest };
 }
 
 /**

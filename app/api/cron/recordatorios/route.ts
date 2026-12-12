@@ -1,6 +1,7 @@
 import { allowedChatIds, cardStatuses, PAY_HINT, shortDate, subscriptionReminders } from "@/lib/bot";
 import { formatMoney, todayISO } from "@/lib/dates";
 import { escapeHtml, sendMessage } from "@/lib/telegram";
+import { weeklySummary } from "@/lib/weekly";
 
 /**
  * Corre cada mañana (vercel.json). Avisa por Telegram de pagos próximos y cortes de hoy.
@@ -48,5 +49,19 @@ export async function GET(req: Request) {
   if (notes.length) {
     for (const chatId of allowedChatIds()) await sendMessage(Number(chatId), notes.join("\n\n"));
   }
-  return Response.json({ ok: true, cards: statuses.length, sent: notes.length });
+
+  // Los domingos, el resumen de la semana.
+  let weekly = false;
+  if (new Date(`${today}T12:00:00Z`).getUTCDay() === 0) {
+    try {
+      const summary = await weeklySummary(today);
+      if (summary) {
+        for (const chatId of allowedChatIds()) await sendMessage(Number(chatId), summary);
+        weekly = true;
+      }
+    } catch (err) {
+      console.error("No se pudo mandar el resumen semanal:", err);
+    }
+  }
+  return Response.json({ ok: true, cards: statuses.length, sent: notes.length, weekly });
 }

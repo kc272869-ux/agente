@@ -3,6 +3,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { addDays, monthStart, nextMonthStart } from "./dates";
 import { spendingInRange, type SpendItem } from "./spending";
 import { adjustmentAsCharge } from "./cards";
+import type { Loan } from "./loans";
 import type { Card, CardAdjustment, CardPayment, Category, Expense, Income, ParsedExpense, Recurrence, Subscription } from "./types";
 
 let client: SupabaseClient | null = null;
@@ -264,6 +265,10 @@ export async function deleteCardPayment(id: number) {
   check(await db().from("card_payments").delete().eq("id", id));
 }
 
+export async function updateCardPayment(id: number, patch: Partial<Pick<CardPayment, "amount" | "paid_on">>): Promise<CardPayment> {
+  return check(await db().from("card_payments").update(patch).eq("id", id).select("*").single());
+}
+
 // ---------------------------------------------------------------------------
 // Suscripciones
 // ---------------------------------------------------------------------------
@@ -286,6 +291,26 @@ export async function expensesForSubscriptions(from: string) {
     if (rows.length < 1000) break;
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// Préstamos
+// ---------------------------------------------------------------------------
+
+export async function getLoans(): Promise<Loan[]> {
+  return check(await db().from("loans").select("*").order("dated_on", { ascending: false }).order("id", { ascending: false }));
+}
+
+export async function insertLoan(l: { person: string; amount: number; dated_on: string; raw_text?: string | null; source: string }): Promise<Loan> {
+  return check(await db().from("loans").insert(l).select("*").single());
+}
+
+export async function getLoan(id: number): Promise<Loan | null> {
+  return check(await db().from("loans").select("*").eq("id", id).maybeSingle());
+}
+
+export async function deleteLoan(id: number) {
+  check(await db().from("loans").delete().eq("id", id));
 }
 
 export async function getSubscriptions(): Promise<Subscription[]> {

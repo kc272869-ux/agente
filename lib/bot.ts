@@ -1,4 +1,12 @@
 import "server-only";
+import { createHmac } from "node:crypto";
+import { expenseAlerts, type ExpenseAlert } from "./alerts";
+import { cardOptions, HIGH_UTILIZATION, monthlyPayment } from "./cardAdvice";
+import { detectLoan, LOAN_DIRECTIONS, loanBalances, personKey, personName, signedAmount, type Loan, type LoanDirection } from "./loans";
+import { correctionPatch, isCorrection, isEmptyCorrection, parseCorrection, refFromReply, type Ref } from "./parser/correction";
+import type { ParsedLoanAI } from "./parser/gemini";
+import { detectDate, extractAmounts, extractMsi, normalize } from "./parser/rules";
+import { answerSpending, matchesQuery, previousRange, type ParsedQuestion } from "./questions";
 import {
   cardStatus,
   cardsLookbackStart,
@@ -18,9 +26,17 @@ import {
   insertCardPayment,
   deleteExpense,
   deleteIncome,
+  deleteLoan,
+  expensesBetween,
   getCards,
   getIncome,
+  getLoan,
+  getLoans,
+  getSubscriptions,
+  incomesSince,
   insertIncome,
+  insertLoan,
+  updateCardPayment,
   updateIncome,
   getCategories,
   getExpense,
@@ -32,7 +48,7 @@ import {
 } from "./db";
 import { addDays, formatMoney, monthLabel, monthStart, nextMonthStart, todayISO, weekStart } from "./dates";
 import { detectIncome, type LeftToSpend, type ParsedIncome } from "./income";
-import { ingestText, saveParsed } from "./ingest";
+import { ingestText, openLoanPeople, saveParsed } from "./ingest";
 import { computeLeft } from "./queda";
 import { loadSubscriptions } from "./subs";
 import { audioTypeFromPath, checkAudio, checkImage, MAX_AUDIO_SECONDS } from "./media";
@@ -49,6 +65,7 @@ import {
   sendMessage,
   sendTyping,
   type InlineKeyboard,
+  type TgReplied,
   type TgUpdate,
 } from "./telegram";
 import {
@@ -77,8 +94,13 @@ const HELP = [
   "",
   "Y tus ingresos: <i>me pagaron 9,500</i>, <i>ingreso 9,500 quincena</i>",
   "Y los pagos a tus tarjetas: <i>pagué la nu 3,400</i>",
+  "Y préstamos: <i>le presté 500 a Ana</i>, <i>Ana me devolvió 200</i>",
   "",
   "También puedes mandarme una nota de voz o la foto de un ticket (con texto si quieres: <i>con la nu</i>).",
+  "",
+  "<b>Pregúntame</b>: <i>¿cuánto llevo en uber?</i>, <i>¿en qué gasté más este mes?</i>, <i>¿con qué tarjeta compro una tele de 8 mil?</i>",
+  "",
+  "<b>Para corregir</b>, responde al mensaje del gasto: <i>era 150</i>, <i>con la nu</i>, <i>es comida</i>, <i>bórralo</i>. O escribe <i>era 150</i> y corrijo el último.",
   "",
   "/hoy  gastos de hoy",
   "/semana  resumen de la semana",
@@ -87,6 +109,8 @@ const HELP = [
   "/queda  cuánto te queda hasta tu próximo ingreso",
   "/suscripciones  lo que pagas cada mes y cuándo",
   "/presupuesto  cómo vas vs. tus presupuestos",
+  "/prestamos  quién te debe y a quién le debes",
+  "/atajo  registrar solo lo que pagas con Apple Pay",
   "/deshacer  borra el último gasto",
 ].join("\n");
 
@@ -413,6 +437,10 @@ async function handleCommand(chatId: number, text: string) {
       return sendMessage(chatId, await quedaSummary());
     case "/suscripciones":
       return sendMessage(chatId, await subscriptionsSummary());
+    case "/prestamos":
+      return sendMessage(chatId, await loansSummary());
+    case "/atajo":
+      return sendMessage(chatId, shortcutHelp());
     case "/deshacer": {
       const last = await lastExpense();
       if (!last) return sendMessage(chatId, "No hay gastos para deshacer.");
@@ -509,10 +537,28 @@ async function handlePhoto(chatId: number, msg: NonNullable<TgUpdate["message"]>
   return replySaved(chatId, await saveParsed([parsed], rawText, "foto", cats, cards));
 }
 
-async function handleText(chatId: number, text: string, source: "telegram" | "voz" = "telegram") {
+type TextSource = "telegram" | "voz" | "atajo";
+
+export async function handleText(chatId: number, text: string, source: TextSource = "telegram", replyTo?: TgReplied) {
   await sendTyping(chatId);
-  // "pagué la nu 3,400" es un pago a la tarjeta, no un gasto.
   const cards = await getCards();
+
+  // Respondiste al mensaje de un gasto, ingreso, pago o préstamo: es una corrección.
+  const ref = replyTo ? refFromReply(replyTo) : null;
+  if (ref) return handleCorrection(chatId, ref, text, replyTo!.message_id);
+  // "No, era 150": corrige el último gasto.
+  if (source !== "atajo" && isCorrection(text)) {
+    const last = await lastExpense();
+    if (last) return handleCorrection(chatId, { kind: "gasto", id: last.id }, text);
+  }
+
+  // "¿Con qué tarjeta pago la tele de 8 mil?" sin gastar IA.
+  if (CARD_ADVICE_RE.test(normalize(text))) {
+    const msi = extractMsi(text);
+    return sendMessage(chatId, await cardAdviceText(extractAmounts(msi.text)[0] ?? null, msi.months || null));
+  }
+
+  // "pagué la nu 3,400" es un pago a la tarjeta, no un gasto.
   const payment = detectCardPayment(text, cards, todayISO());
   if (payment) {
     if (payment.cardId == null) {
@@ -520,20 +566,347 @@ async function handleText(chatId: number, text: string, source: "telegram" | "vo
     }
     return registerCardPayment(chatId, payment.cardId, payment.amount, payment.date, text, source);
   }
+  // "le presté 500 a Ana" sin gastar IA.
+  const norm = normalize(text);
+  if (/\b(?:prest|devolv|regres|me pago|le pague)/.test(norm)) {
+    const loan = detectLoan(text, await openLoanPeople());
+    if (loan) return saveLoans(chatId, [{ ...loan, date: detectDate(norm, todayISO()) }], text, source);
+  }
+
   // "me pagaron 9,500" es un ingreso, no un gasto.
   const income = detectIncome(text, todayISO());
   if (income) return saveIncome(chatId, income, text, source);
 
-  // Lo demás lo interpreta Gemini: gastos, y también ingresos o pagos de tarjeta dichos de otra forma.
+  // Lo demás lo interpreta Gemini: gastos, preguntas, préstamos, y también ingresos o pagos de tarjeta dichos de otra forma.
   const result = await ingestText(text, source);
+  if (result.question) return answerQuestion(chatId, result.question);
+  if (result.cardAdvice) return sendMessage(chatId, await cardAdviceText(result.cardAdvice.amount, result.cardAdvice.msi_months || null));
+  if (result.loans.length > 0) await saveLoans(chatId, result.loans, text, source);
   for (const i of result.incomes) await saveIncome(chatId, i, text, source);
   for (const p of result.cardPayments) {
     const card = resolveCreditCard(cards, p.card);
     if (card) await registerCardPayment(chatId, card.id, p.amount, p.date, text, source);
     else await sendMessage(chatId, "¿A qué tarjeta le pagaste?", chooseCardKeyboard(cards, p.amount, p.date));
   }
-  if (result.saved.length === 0 && (result.incomes.length > 0 || result.cardPayments.length > 0)) return;
+  if (result.saved.length === 0 && (result.incomes.length > 0 || result.cardPayments.length > 0 || result.loans.length > 0)) return;
   return replySaved(chatId, result);
+}
+
+// ---------------------------------------------------------------------------
+// Correcciones: "era 150", "con la nu", "bórralo"
+// ---------------------------------------------------------------------------
+
+const CORRECTION_HELP = "No entendí qué cambiar. Por ejemplo: <i>era 150</i>, <i>con la nu</i>, <i>es comida</i>, <i>fue ayer</i> o <i>bórralo</i>.";
+const DELETE_WORDS = /\b(borra|borralo|borrala|elimina|eliminalo|quitalo|no fue|cancela|cancelalo)\b/;
+
+async function handleCorrection(chatId: number, ref: Ref, text: string, messageId?: number) {
+  const norm = normalize(text);
+  const amount = extractAmounts(text)[0] ?? null;
+
+  if (ref.kind === "ingreso") {
+    const income = await getIncome(ref.id);
+    if (!income) return sendMessage(chatId, "Ese ingreso ya no existe.");
+    if (DELETE_WORDS.test(norm)) {
+      await deleteIncome(ref.id);
+      if (messageId) await editMessage(chatId, messageId, `<s>${formatMoney(Number(income.amount))}  ${escapeHtml(income.name)}</s>\nIngreso borrado`);
+      return sendMessage(chatId, "Ingreso borrado.");
+    }
+    if (!amount) return sendMessage(chatId, "Del ingreso puedo cambiar el monto (<i>eran 3,800</i>) o borrarlo (<i>bórralo</i>).");
+    const updated = await updateIncome(ref.id, { amount });
+    if (messageId) await editMessage(chatId, messageId, incomeLine(updated), incomeKeyboard(updated));
+    return sendMessage(chatId, `Corregido: ${incomeLine(updated)}`);
+  }
+
+  if (ref.kind === "pago") {
+    const p = await getCardPayment(ref.id);
+    if (!p) return sendMessage(chatId, "Ese pago ya no existe.");
+    if (DELETE_WORDS.test(norm)) {
+      await deleteCardPayment(ref.id);
+      if (messageId) await editMessage(chatId, messageId, `<s>Pago de ${formatMoney(Number(p.amount))}</s>\nPago borrado`);
+      return sendMessage(chatId, "Pago borrado.");
+    }
+    if (!amount) return sendMessage(chatId, "Del pago puedo cambiar el monto (<i>fueron 900</i>) o borrarlo (<i>bórralo</i>).");
+    const updated = await updateCardPayment(ref.id, { amount });
+    return sendMessage(chatId, `Corregido: el pago quedó en <b>${formatMoney(Number(updated.amount))}</b>.`);
+  }
+
+  if (ref.kind === "prestamo") {
+    const l = await getLoan(ref.id);
+    if (!l) return sendMessage(chatId, "Ese préstamo ya no existe.");
+    if (!DELETE_WORDS.test(norm)) return sendMessage(chatId, "Un préstamo solo lo puedo borrar (<i>bórralo</i>). Luego mándamelo de nuevo bien.");
+    await deleteLoan(ref.id);
+    if (messageId) await editMessage(chatId, messageId, `<s>${escapeHtml(l.person)}: ${formatMoney(Math.abs(Number(l.amount)))}</s>\nBorrado`);
+    return sendMessage(chatId, "Préstamo borrado.");
+  }
+
+  const expense = await getExpense(ref.id);
+  if (!expense) return sendMessage(chatId, "Ese gasto ya no existe.");
+  const [cats, cards] = await Promise.all([getCategories(), getCards()]);
+  const current = {
+    amount: Number(expense.amount),
+    description: expense.description,
+    category: cats.find((c) => c.id === expense.category_id)?.name ?? null,
+    card: cards.find((c) => c.id === expense.card_id)?.name ?? null,
+    payment_method: expense.payment_method,
+    date: expense.spent_at,
+    msi_months: expense.msi_months,
+  };
+  const corr = await parseCorrection(text, current, cats.map((c) => c.name), cards, todayISO());
+  if (isEmptyCorrection(corr)) return sendMessage(chatId, CORRECTION_HELP);
+
+  if (corr.delete) {
+    await deleteExpense(expense.id);
+    const struck = `<s>${formatMoney(Number(expense.amount))}  ${escapeHtml(expense.description)}</s>\nBorrado`;
+    if (messageId) await editMessage(chatId, messageId, struck);
+    return sendMessage(chatId, `Borrado: ${formatMoney(Number(expense.amount))} ${escapeHtml(expense.description)}`);
+  }
+
+  const patch = correctionPatch(corr, expense, cats, cards);
+  const updated = await updateExpense(expense.id, patch);
+  // Si cambió la categoría, la próxima vez la recuerda para ese comercio.
+  if (patch.category_id) {
+    const key = updated.merchant || updated.description;
+    if (key) await saveMerchantRule(key, patch.category_id);
+  }
+  if (messageId) await editMessage(chatId, messageId, expenseLine(updated, cats, cards), expenseKeyboard(updated));
+  return sendMessage(chatId, `Corregido:\n${expenseLine(updated, cats, cards)}`, expenseKeyboard(updated));
+}
+
+// ---------------------------------------------------------------------------
+// ¿Con qué tarjeta pago hoy?
+// ---------------------------------------------------------------------------
+
+const CARD_ADVICE_RE = /\b(?:con|en) (?:que|cual) tarjeta\b|\b(?:que|cual) tarjeta (?:uso|use|ocupo|conviene|me conviene|es mejor)\b/;
+
+async function cardAdviceText(amount: number | null, msiMonths: number | null): Promise<string> {
+  const today = todayISO();
+  const options = cardOptions(await cardStatuses(today), amount, today);
+  if (options.length === 0) {
+    return "Para recomendarte una tarjeta necesito tus tarjetas de crédito con día de corte y de pago. Agrégalas en la web, en Tarjetas.";
+  }
+  const [best, ...rest] = options;
+  const pct = (u: number | null) => (u == null ? "" : ` Te deja la línea en ${Math.round(u * 100)}%.`);
+  const lines: string[] = [];
+  if (!best.fits) {
+    lines.push(`Ninguna tarjeta tiene línea suficiente${amount ? ` para ${formatMoney(amount)}` : ""}.`);
+  } else {
+    lines.push(
+      `<b>Usa la ${escapeHtml(best.card.name)}</b>${amount ? ` para ${formatMoney(amount)}` : ""}: la pagas hasta el ${dateLabel(best.due, today)} (${best.daysToPay} días).${pct(best.utilAfter)}`,
+    );
+    if (amount && msiMonths) lines.push(`A ${msiMonths} MSI serían ${formatMoney(monthlyPayment(amount, msiMonths))} al mes.`);
+    if ((best.utilAfter ?? 0) >= HIGH_UTILIZATION) lines.push("Ojo: la deja casi llena. Si puedes, págala pronto.");
+    if (best.daysToPay >= 40) lines.push("Acaba de cortar: es el mejor momento para usarla.");
+  }
+  const others = best.fits ? rest : options;
+  if (others.length > 0) {
+    lines.push("", best.fits ? "Las otras:" : "Cómo están:");
+    for (const o of others) {
+      const why = !o.fits
+        ? `no te alcanza, te quedan ${formatMoney(o.available ?? 0)}`
+        : `pagas hasta el ${dateLabel(o.due, today)} (${o.daysToPay} días)${o.utilAfter != null ? `, línea al ${Math.round(o.utilAfter * 100)}%` : ""}`;
+      lines.push(`${escapeHtml(o.card.name)}: ${why}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+// ---------------------------------------------------------------------------
+// Preguntas: "¿cuánto llevo en uber?"
+// ---------------------------------------------------------------------------
+
+function periodLabel(from: string, to: string, today: string): string {
+  if (from === to) return from === today ? "hoy" : from === addDays(today, -1) ? "ayer" : `el ${dateLabel(from, today)}`;
+  if (to === today && from === monthStart(today)) return "este mes";
+  if (to === today && from === weekStart(today)) return "esta semana";
+  if (from === monthStart(from) && addDays(to, 1) === nextMonthStart(from)) return `en ${monthLabel(from)}`;
+  return `del ${dateLabel(from, today)} al ${dateLabel(to, today)}`;
+}
+
+async function answerQuestion(chatId: number, q: ParsedQuestion) {
+  switch (q.topic) {
+    case "queda":
+      return sendMessage(chatId, await quedaSummary());
+    case "tarjetas": {
+      if (q.card) {
+        const s = (await cardStatuses()).find((x) => x.card.name === q.card);
+        if (s) return sendMessage(chatId, cardBlock(s));
+      }
+      return sendMessage(chatId, await cardsSummary());
+    }
+    case "suscripciones":
+      return sendMessage(chatId, await subscriptionsSummary());
+    case "presupuesto":
+      return sendMessage(chatId, await budgetSummary());
+    case "prestamos":
+      return sendMessage(chatId, await loansSummary());
+    case "ingresos":
+      return sendMessage(chatId, await incomeAnswer(q));
+    case "otro":
+      return sendMessage(
+        chatId,
+        "Eso todavía no lo sé contestar. Puedo decirte cuánto gastaste y en qué, cuánto te queda, cómo van tus tarjetas, suscripciones, presupuestos y préstamos, y con qué tarjeta conviene pagar.",
+      );
+    default:
+      return sendMessage(chatId, await spendingAnswer(q));
+  }
+}
+
+async function incomeAnswer(q: ParsedQuestion): Promise<string> {
+  const today = todayISO();
+  const rows = (await incomesSince(q.from)).filter((i) => i.received_on <= q.to);
+  const period = periodLabel(q.from, q.to, today);
+  if (rows.length === 0) return `No tienes ingresos registrados ${period}.`;
+  const total = rows.reduce((s, i) => s + Number(i.amount), 0);
+  return [
+    `Ingresos ${period}: <b>${formatMoney(total)}</b>`,
+    "",
+    ...rows.slice(0, 15).map((i) => `${shortDate(i.received_on)}  ${formatMoney(Number(i.amount))}  ${escapeHtml(i.name)}`),
+  ].join("\n");
+}
+
+async function spendingAnswer(q: ParsedQuestion): Promise<string> {
+  const today = todayISO();
+  const fetchFrom = q.comparePrevious ? previousRange(q.from, q.to)[0] : q.from;
+  const [items, cats, cards] = await Promise.all([spendingBetween(fetchFrom, addDays(q.to, 1)), getCategories(), getCards()]);
+  const a = answerSpending(items, q, cats, cards);
+
+  const filters = [
+    q.merchant ? `en ${escapeHtml(q.merchant)}` : "",
+    q.category ? `en ${escapeHtml(q.category)}` : "",
+    q.card ? `con la ${escapeHtml(q.card)}` : "",
+  ].filter(Boolean);
+  const period = periodLabel(q.from, q.to, today);
+  const what = [filters.length ? "Gastos" : "Gastaste", ...filters, period].join(" ");
+  if (a.count === 0) return `No encontré ${["gastos", ...filters, period].join(" ")}.`;
+
+  const lines = [`${what}: <b>${formatMoney(a.total)}</b> en ${a.count} ${a.count === 1 ? "gasto" : "gastos"}.`];
+  if (a.previous != null) {
+    if (a.previous > 0) {
+      const pct = Math.round(((a.total - a.previous) / a.previous) * 100);
+      lines.push(pct === 0 ? `Igual que el periodo anterior.` : `${Math.abs(pct)}% ${pct > 0 ? "más" : "menos"} que el periodo anterior (${formatMoney(a.previous)}).`);
+    } else {
+      lines.push("En el periodo anterior no tenías gastos así.");
+    }
+  }
+  if (a.groups.length > 0) {
+    lines.push("");
+    for (const g of a.groups.slice(0, 8)) {
+      const share = a.total > 0 ? ` (${Math.round((g.total / a.total) * 100)}%)` : "";
+      lines.push(`${escapeHtml(g.label)}: ${formatMoney(g.total)}${q.groupBy === "dia" ? "" : share}`);
+    }
+    if (a.groups.length > 8) lines.push(`y ${a.groups.length - 8} más`);
+  } else if (filters.length > 0 && a.count <= 10) {
+    // Pocos gastos de algo específico: la lista ayuda más que el total.
+    lines.push("");
+    const shown = items.filter((e) => e.spent_at >= q.from && e.spent_at <= q.to && matchesQuery(e, q, cats, cards));
+    for (const e of shown) lines.push(`${shortDate(e.spent_at)}  ${formatMoney(Number(e.amount))}  ${escapeHtml(spendLabel(e))}`);
+  }
+  return lines.join("\n");
+}
+
+// ---------------------------------------------------------------------------
+// Préstamos: "le presté 500 a Ana"
+// ---------------------------------------------------------------------------
+
+const LOAN_TEXT: Record<LoanDirection, (p: string, m: string) => string> = {
+  le_preste: (p, m) => `Le prestaste ${m} a ${p}.`,
+  me_pago: (p, m) => `${p} te pagó ${m}.`,
+  me_prestaron: (p, m) => `${p} te prestó ${m}.`,
+  le_pague: (p, m) => `Le pagaste ${m} a ${p}.`,
+};
+
+function balanceLine(person: string, balance: number): string {
+  if (Math.abs(balance) < 0.01) return `Tú y ${person} quedaron a mano.`;
+  return balance > 0 ? `${person} te debe <b>${formatMoney(balance)}</b> en total.` : `Le debes <b>${formatMoney(-balance)}</b> a ${person} en total.`;
+}
+
+const LOANS_TABLE_MISSING = "Para llevar préstamos falta crear su tabla: corre <code>supabase/migrations/008_prestamos.sql</code> en el SQL Editor de Supabase.";
+
+async function saveLoans(chatId: number, loans: ParsedLoanAI[], text: string, source: string) {
+  let all: Loan[];
+  try {
+    all = await getLoans();
+  } catch (err) {
+    console.error("Préstamos sin tabla:", err);
+    return sendMessage(chatId, LOANS_TABLE_MISSING);
+  }
+  for (const l of loans) {
+    if (!LOAN_DIRECTIONS.includes(l.direction)) continue;
+    // Si ya existe esa persona, se usa su nombre como lo tienes guardado.
+    const known = all.find((x) => personKey(x.person) === personKey(l.person));
+    const person = known?.person ?? personName(l.person);
+    const saved = await insertLoan({ person, amount: signedAmount(l.direction, l.amount), dated_on: l.date, raw_text: text, source });
+    all = [saved, ...all];
+    const balance = loanBalances(all).find((b) => personKey(b.person) === personKey(person))?.balance ?? 0;
+    const p = escapeHtml(person);
+    await sendMessage(
+      chatId,
+      [`<b>${LOAN_TEXT[l.direction](p, formatMoney(l.amount))}</b>`, balanceLine(p, balance), "No cuenta como gasto ni como ingreso."].join("\n"),
+      [[{ text: "Borrar", callback_data: `lndel:${saved.id}` }]],
+    );
+  }
+}
+
+async function loansSummary(): Promise<string> {
+  let balances;
+  try {
+    balances = loanBalances(await getLoans());
+  } catch {
+    return LOANS_TABLE_MISSING;
+  }
+  if (balances.length === 0) return "No tienes préstamos pendientes. Cuando prestes, escríbeme: <i>le presté 500 a Ana</i>";
+  const owed = balances.filter((b) => b.balance > 0);
+  const owe = balances.filter((b) => b.balance < 0);
+  const lines: string[] = [];
+  if (owed.length) {
+    lines.push(`<b>Te deben ${formatMoney(owed.reduce((s, b) => s + b.balance, 0))}</b>`);
+    for (const b of owed) lines.push(`${escapeHtml(b.person)}: ${formatMoney(b.balance)}, desde el ${dateLabel(b.last)}`);
+  }
+  if (owe.length) {
+    if (lines.length) lines.push("");
+    lines.push(`<b>Debes ${formatMoney(-owe.reduce((s, b) => s + b.balance, 0))}</b>`);
+    for (const b of owe) lines.push(`${escapeHtml(b.person)}: ${formatMoney(-b.balance)}`);
+  }
+  lines.push("", "Cuando te paguen, escríbeme: <i>Ana me pagó 200</i>");
+  return lines.join("\n");
+}
+
+// ---------------------------------------------------------------------------
+// Atajo de iPhone: cada pago con Apple Pay llega solo
+// ---------------------------------------------------------------------------
+
+/** Token del atajo: se deriva de AUTH_SECRET, así no hay que configurar nada más. */
+export function shortcutToken(): string | null {
+  const secret = process.env.AUTH_SECRET;
+  return secret ? createHmac("sha256", secret).update("atajo-apple-pay").digest("hex").slice(0, 32) : null;
+}
+
+export function appUrl(): string {
+  if (process.env.APP_URL) return process.env.APP_URL.replace(/\/$/, "");
+  if (process.env.VERCEL_PROJECT_PRODUCTION_URL) return `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`;
+  return "https://agente-vert.vercel.app";
+}
+
+function shortcutHelp(): string {
+  const token = shortcutToken();
+  if (!token) return "Para el atajo necesito AUTH_SECRET configurado en Vercel.";
+  return [
+    "<b>Registrar solo lo que pagas con Apple Pay</b>",
+    "Funciona en iPhone con iOS 17 o posterior y con las tarjetas que tengas en Cartera.",
+    "",
+    "1. Abre Atajos, pestaña Automatización, toca + y elige <b>Transacción</b>.",
+    "2. Elige tus tarjetas, deja marcado que se ejecute al pagar y activa <b>Ejecutar de inmediato</b>.",
+    "3. Crea un atajo nuevo con la acción <b>Obtener contenido de URL</b>:",
+    `URL: <code>${appUrl()}/api/atajo</code>`,
+    "Método: POST. Cuerpo de la solicitud: JSON, con estos campos de texto:",
+    `<code>token</code>: <code>${token}</code>`,
+    "<code>monto</code>: la variable del importe de la transacción",
+    "<code>comercio</code>: la variable del comercio",
+    "<code>tarjeta</code>: la variable del nombre de la tarjeta",
+    "",
+    "Cada vez que pagues te mando el gasto aquí. Si algo salió mal, responde a ese mensaje para corregirlo.",
+    "No compartas el token: con él cualquiera podría registrarte gastos.",
+  ].join("\n");
 }
 
 /** Tarjeta de crédito por su nombre exacto; si no dijo cuál y solo hay una, esa. */
@@ -611,6 +984,7 @@ async function replySaved(
       `${why} Prueba así:\nGasto: <i>gasté 150 en tacos en efectivo</i>\nIngreso: <i>me pagaron 500</i>\nPago de tarjeta: <i>pagué la nu 3,400</i>`,
     );
   }
+  const { recent, subs } = await alertContext();
   for (const e of saved) {
     if (askMsi.includes(e.id)) {
       await sendMessage(chatId, `${expenseLine(e, cats, cards)}\n\n¿A cuántos meses sin intereses?`, msiKeyboard(e.id, null));
@@ -618,8 +992,27 @@ async function replySaved(
     }
     // Una compra a meses no pega toda al presupuesto de hoy, así que no avisa con el total.
     const warning = isMsi(e) ? null : await budgetWarning(e, cats);
-    await sendMessage(chatId, expenseLine(e, cats, cards) + (warning ? `\n\n${warning}` : ""), expenseKeyboard(e));
+    const catName = cats.find((c) => c.id === e.category_id)?.name ?? "esa categoría";
+    const alerts = expenseAlerts(e, recent, subs).map((a) => alertText(a, catName));
+    const extra = [warning, ...alerts].filter(Boolean).join("\n");
+    await sendMessage(chatId, expenseLine(e, cats, cards) + (extra ? `\n\n${extra}` : ""), expenseKeyboard(e));
   }
+}
+
+/** Gastos de los últimos 90 días y suscripciones, para avisar de algo raro. Si falla, sin avisos. */
+async function alertContext() {
+  const today = todayISO();
+  const [recent, subs] = await Promise.all([
+    expensesBetween(addDays(today, -90), addDays(today, 1)).catch(() => [] as Expense[]),
+    getSubscriptions().catch(() => []),
+  ]);
+  return { recent, subs };
+}
+
+function alertText(a: ExpenseAlert, category: string): string {
+  if (a.kind === "duplicado") return "<b>Ojo:</b> ya tenías un gasto igual hoy. Si se repitió, bórralo.";
+  if (a.kind === "precio") return `<b>${escapeHtml(a.name)} cambió de precio</b>: antes ${formatMoney(a.before)}, ahora ${formatMoney(a.after)}.`;
+  return `<b>Es más de lo normal</b> en ${escapeHtml(category)}: sueles gastar unos ${formatMoney(a.typical)}.`;
 }
 
 async function handleIncomeCallback(cbId: string, chatId: number, messageId: number, action: string, id: number, arg?: string) {
@@ -654,6 +1047,12 @@ async function handleCallback(cb: NonNullable<TgUpdate["callback_query"]>) {
   const id = Number(idStr);
   if (action.startsWith("inc")) return handleIncomeCallback(cb.id, chatId, messageId, action, id, arg);
   if (action.startsWith("cp")) return handleCardPaymentCallback(cb, chatId, messageId);
+  if (action === "lndel") {
+    const l = await getLoan(id).catch(() => null);
+    if (l) await deleteLoan(id);
+    await editMessage(chatId, messageId, l ? `<s>${escapeHtml(l.person)}: ${formatMoney(Math.abs(Number(l.amount)))}</s>\nBorrado` : "Este préstamo ya no existe.");
+    return answerCallback(cb.id);
+  }
   const expense = await getExpense(id);
   if (!expense) {
     await editMessage(chatId, messageId, "Este gasto ya no existe.");
@@ -734,7 +1133,7 @@ export async function handleUpdate(update: TgUpdate) {
     const text = msg?.text?.trim();
     if (!text) return await sendMessage(chatId, "Entiendo mensajes escritos, notas de voz y fotos de tickets.");
     if (text.startsWith("/")) return await handleCommand(chatId, text);
-    return await handleText(chatId, text);
+    return await handleText(chatId, text, "telegram", msg?.reply_to_message);
   } catch (err) {
     console.error("Error procesando update:", err);
     await sendMessage(chatId, "No pude guardar eso por un error del servidor. Intenta de nuevo en un momento.");

@@ -66,6 +66,12 @@ export type TgAudio = { file_id: string; duration: number; mime_type?: string; f
 export type TgPhotoSize = { file_id: string; width: number; height: number; file_size?: number };
 export type TgDocument = { file_id: string; file_name?: string; mime_type?: string; file_size?: number };
 
+export type TgReplied = {
+  message_id: number;
+  text?: string;
+  reply_markup?: { inline_keyboard?: { text: string; callback_data?: string }[][] };
+};
+
 // Tipos mínimos de los updates que usamos.
 export type TgUpdate = {
   update_id: number;
@@ -79,6 +85,8 @@ export type TgUpdate = {
     /** Mismas fotos en varios tamaños, de menor a mayor. */
     photo?: TgPhotoSize[];
     document?: TgDocument;
+    /** El mensaje al que respondes; trae sus botones, que dicen qué gasto es. */
+    reply_to_message?: TgReplied;
   };
   callback_query?: {
     id: string;
