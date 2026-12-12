@@ -13,6 +13,12 @@ describe("pagos a tarjeta en mensajes", () => {
     expect(detectCardPayment("pagué la nu 3,400", [nu, azul], today)).toEqual({ cardId: 1, amount: 3400, date: today });
   });
 
+  it("pague 850 a la de crédito de didi", () => {
+    const didi: Card = { ...base, id: 4, name: "DIDI CARD", bank: "DIDII", last4: "4265", kind: "credito" };
+    expect(detectCardPayment("pague 850 a la de crédito de didi", [nu, didi], today)).toEqual({ cardId: 4, amount: 850, date: today });
+    expect(detectCardPayment("pagué la de crédito de didi 850", [nu, didi], today)).toEqual({ cardId: 4, amount: 850, date: today });
+  });
+
   it("monto antes de la tarjeta y variantes", () => {
     expect(detectCardPayment("pagué 3,400 a la Nu", [nu, azul], today)?.amount).toBe(3400);
     expect(detectCardPayment("abono a bbva 2 mil", [nu, azul], today)).toMatchObject({ cardId: 2, amount: 2000 });

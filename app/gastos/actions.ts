@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { requireAuth } from "@/lib/auth";
-import { deleteExpense, getCards, updateExpense } from "@/lib/db";
+import { deleteExpense, getCards, insertCardPayment, insertIncome, updateExpense } from "@/lib/db";
 import { todayISO } from "@/lib/dates";
 import { ingestText } from "@/lib/ingest";
 import { PAYMENT_METHODS, type PaymentMethod } from "@/lib/types";
@@ -12,7 +12,14 @@ export async function quickAddAction(formData: FormData) {
   await requireAuth();
   const text = String(formData.get("text") ?? "").trim();
   if (!text) return;
-  await ingestText(text, "web");
+  const { incomes, cardPayments, cards } = await ingestText(text, "web");
+  for (const { date, ...i } of incomes) await insertIncome({ ...i, received_on: date, raw_text: text, source: "web" });
+  const credit = cards.filter((c) => c.kind === "credito");
+  for (const p of cardPayments) {
+    // Sin monto o sin saber a qué tarjeta no se puede registrar aquí; el bot sí pregunta.
+    const card = credit.find((c) => c.name === p.card) ?? (credit.length === 1 ? credit[0] : null);
+    if (card && p.amount) await insertCardPayment({ card_id: card.id, amount: p.amount, paid_on: p.date, raw_text: text, source: "web" });
+  }
   revalidatePath("/", "layout");
 }
 

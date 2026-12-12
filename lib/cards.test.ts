@@ -253,6 +253,27 @@ describe("ajustar la deuda a lo que dice el banco", () => {
     expect(balanceAdjustments(s0, "2026-12-28", 2500, 2500)).toEqual([{ dated_on: "2026-12-28", amount: 2500 }]);
   });
 
+  it("sin estado pendiente: separa lo que se paga este mes de lo que se paga después", () => {
+    // 28 dic: el corte del 5 dic ya venció pagado; próximo corte 5 ene, se paga el 25 ene.
+    const day = "2026-12-28";
+    const s0 = cardStatus(card, [exp("2026-12-20", 500)], day)!;
+    expect(s0.statement).toBeNull();
+    const rows = balanceAdjustments(s0, day, 5000, null, 2000);
+    expect(rows).toEqual([
+      { dated_on: day, amount: 1500 },
+      { dated_on: "2027-01-06", amount: 3000 },
+    ]);
+    const all = [exp("2026-12-20", 500), ...rows.map((r, i) => adj(r.dated_on, r.amount, i + 1))];
+    const s1 = cardStatus(card, all, day)!;
+    expect(s1.debt).toBe(5000);
+    expect(s1.cycleOwed).toBe(2000);
+    expect(s1.laterAdjust).toBe(3000);
+    // Volver a guardar con lo mismo no cambia nada.
+    expect(balanceAdjustments(s1, day, 5000, null, 2000)).toEqual([]);
+    // Después del corte, lo de después entra al estado de cuenta siguiente.
+    expect(cardStatus(card, all, "2027-01-10")!.cycleSpent).toBe(3000);
+  });
+
   it("deuda en cero borra lo pendiente", () => {
     const exps = [exp("2026-11-20", 1000), exp("2026-12-07", 300)];
     const rows = balanceAdjustments(cardStatus(card, exps, today)!, today, 0, null);

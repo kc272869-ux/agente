@@ -62,7 +62,13 @@ export function CardCycle({ status: s }: { status: CardStatus }) {
           )}
         </div>
       ) : (
-        <p className="text-sm text-ink-2">Sin pago pendiente de este corte. Siguiente pago el {short(s.nextDue)}.</p>
+        <div>
+          <p className="text-sm text-ink-2">
+            Siguiente pago el {short(s.cycleDue)}, {inDays(Math.max(0, s.daysToNextDue))}
+          </p>
+          <p className="tabular text-2xl font-semibold">{formatMoney(s.cycleOwed)}</p>
+          <p className="text-sm text-ink-2">Lo que llevas hasta hoy; sube con lo que gastes antes del corte del {short(s.nextCut)}.</p>
+        </div>
       )}
 
       <div>
@@ -74,6 +80,12 @@ export function CardCycle({ status: s }: { status: CardStatus }) {
           <div className="flex justify-between text-sm">
             <span className="text-ink-2">{s.cycleAdjust > 0 ? "Saldo que ya debías" : "Corrección de saldo"}</span>
             <span className="tabular font-medium">{formatMoney(s.cycleAdjust)}</span>
+          </div>
+        )}
+        {s.laterAdjust > 0 && (
+          <div className="flex justify-between text-sm">
+            <span className="text-ink-2">Saldo para pagos siguientes</span>
+            <span className="tabular font-medium">{formatMoney(s.laterAdjust)}</span>
           </div>
         )}
         <div className="mt-2 h-1.5 rounded-full bg-track">

@@ -9,8 +9,8 @@ export type IngestSource = "telegram" | "web" | "voz" | "foto";
 /** Texto libre → gastos guardados. Lo usan el bot (texto y voz) y la captura rápida de la web. */
 export async function ingestText(text: string, source: IngestSource) {
   const [cats, cards] = await Promise.all([getCategories(), getCards()]);
-  const { expenses: parsed, engine } = await parseExpenses(text, cats.map((c) => c.name), todayISO(), cards);
-  return { ...(await saveParsed(parsed, text, source, cats, cards)), engine };
+  const { expenses: parsed, incomes, cardPayments, engine } = await parseExpenses(text, cats.map((c) => c.name), todayISO(), cards);
+  return { ...(await saveParsed(parsed, text, source, cats, cards)), incomes, cardPayments, engine };
 }
 
 /**

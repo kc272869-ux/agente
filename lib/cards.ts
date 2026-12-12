@@ -267,6 +267,10 @@ export type CardStatus = {
   debt: number;
   /** Lo pagado desde el último corte. */
   paidSinceCut: number;
+  /** Lo que llevas para el pago del ciclo actual (lo gastado desde el corte menos lo pagado de más). */
+  cycleOwed: number;
+  /** Saldo que ya debías y se cobra después del próximo corte (ajustes con fecha futura). */
+  laterAdjust: number;
   /** Uso de la línea de crédito con la deuda real. */
   utilization: number | null;
   /** Hoy está a 3 días o menos del corte reciente: las compras se pagan hasta dentro de ~50 días. */
@@ -322,8 +326,12 @@ export function cardStatus(
     .sort((a, b) => a.endDate.localeCompare(b.endDate));
   // El banco aparta de tu línea todo lo que falta de cada compra a meses.
   const msiPending = msiActive.reduce((s, p) => s + p.remainingAmount, 0);
+  // Lo que ya debías y dijiste que se paga después del próximo corte.
+  const laterAdjust = round2(charges.filter((c) => c.adj && c.date > today).reduce((s, c) => s + c.amount, 0));
   // Lo de cortes anteriores se da por pagado; lo pagado de más baja lo del ciclo actual.
-  const debt = round2(Math.max(0, lastAmount + cycleSpent - paidSinceCut) + msiPending);
+  const owedNow = Math.max(0, lastAmount + cycleSpent - paidSinceCut);
+  const debt = round2(owedNow + laterAdjust + msiPending);
+  const cycleOwed = round2(statement && statement.remaining > 0 ? Math.max(0, owedNow - statement.remaining) : owedNow);
 
   return {
     card,
@@ -343,6 +351,8 @@ export function cardStatus(
     cycleProgress: Math.min(1, Math.max(0, daysBetween(last, today) / Math.max(1, daysBetween(last, next)))),
     debt,
     paidSinceCut,
+    cycleOwed,
+    laterAdjust,
     utilization: card.credit_limit ? debt / Number(card.credit_limit) : null,
     goodTimeToBuy: card.kind === "credito" && daysBetween(last, today) <= 3,
   };
@@ -352,14 +362,17 @@ export function cardStatus(
  * Ajustes para que la deuda de la app quede igual a la del banco.
  * `total`: lo que debes hoy, sin contar compras a meses que faltan por cargar.
  * `statementTarget`: de eso, lo que falta pagar del último estado de cuenta (null = dejarlo como está).
- * Devuelve hasta dos cargos (pueden ser negativos): uno en el día del último corte (estado de cuenta)
- * y otro hoy (ciclo actual).
+ * `nextTarget`: sin estado de cuenta pendiente, de eso lo que pagas en la próxima fecha límite
+ * (null = todo va al ciclo actual). El resto se cobra después del próximo corte.
+ * Devuelve hasta tres cargos (pueden ser negativos): uno en el día del último corte (estado de cuenta),
+ * otro hoy (ciclo actual) y otro el día después del próximo corte (lo que se paga más adelante).
  */
 export function balanceAdjustments(
   status: CardStatus,
   today: string,
   total: number,
   statementTarget: number | null,
+  nextTarget: number | null = null,
 ): { dated_on: string; amount: number }[] {
   const st = status.statement;
   const paid = status.paidSinceCut;
@@ -373,14 +386,23 @@ export function balanceAdjustments(
     else if (currentRemaining > 0) deltaStatement = -currentRemaining;
   }
 
-  // Deuda sin MSI después de ajustar el estado: max(0, estado + ciclo − pagos).
-  const before = status.lastAmount + deltaStatement + status.cycleSpent - paid;
   const want = Math.max(0, total);
-  const deltaCycle = round2(want > 0 ? want - before : before > 0 ? -before : 0);
+  // Lo que se cobra después del próximo corte: lo que no es del pago que viene.
+  let laterWant = status.laterAdjust;
+  if (want === 0) laterWant = 0;
+  else if (!st && nextTarget != null) laterWant = want - Math.min(Math.max(0, nextTarget), want);
+  else laterWant = Math.min(laterWant, want);
+  const deltaLater = round2(laterWant - status.laterAdjust);
+
+  // Deuda sin MSI ni lo de después, tras ajustar el estado: max(0, estado + ciclo − pagos).
+  const before = status.lastAmount + deltaStatement + status.cycleSpent - paid;
+  const wantNow = want - laterWant;
+  const deltaCycle = round2(wantNow > 0 ? wantNow - before : before > 0 ? -before : 0);
 
   return [
     { dated_on: status.lastCut, amount: round2(deltaStatement) },
     { dated_on: today, amount: deltaCycle },
+    { dated_on: addDays(status.nextCut, 1), amount: deltaLater },
   ].filter((r) => Math.abs(r.amount) >= 0.01);
 }
 

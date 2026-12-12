@@ -161,8 +161,11 @@ async function adjustBalance(formData: FormData) {
   const total = Number(formData.get("total"));
   const rawStatement = String(formData.get("statement") ?? "").trim();
   const statement = rawStatement === "" ? null : Number(rawStatement);
+  const rawNext = String(formData.get("next") ?? "").trim();
+  const next = rawNext === "" ? null : Number(rawNext);
   if (!cardId || !Number.isFinite(total) || total < 0 || total >= 10_000_000) return;
   if (statement != null && (!Number.isFinite(statement) || statement < 0)) return;
+  if (next != null && (!Number.isFinite(next) || next < 0)) return;
 
   const today = todayISO();
   const lookback = cardsLookbackStart(today);
@@ -170,7 +173,8 @@ async function adjustBalance(formData: FormData) {
   const card = cards.find((c) => c.id === cardId);
   const status = card && card.kind === "credito" ? cardStatus(card, expenses, today, payments) : null;
   if (!status) return;
-  const rows = balanceAdjustments(status, today, Math.round(total * 100) / 100, statement == null ? null : Math.round(statement * 100) / 100);
+  const cents = (n: number | null) => (n == null ? null : Math.round(n * 100) / 100);
+  const rows = balanceAdjustments(status, today, cents(total)!, cents(statement), cents(next));
   await insertCardAdjustments(rows.map((r) => ({ ...r, card_id: cardId })));
   revalidatePath("/", "layout");
 }
@@ -207,13 +211,23 @@ function BalancePanel({ status, adjustments }: { status: CardStatus; adjustments
           <input name="total" type="number" inputMode="decimal" min="0" step="0.01" defaultValue={current || ""} placeholder="0.00" required className="field" />
           <span className="text-xs text-ink-2">Sin contar lo que falta de compras a meses sin intereses que registraste aquí.</span>
         </label>
-        {st && (
+        {st ? (
           <label className="flex flex-col gap-1 text-sm">
             <span className="text-ink-2">
               De eso, lo que falta pagar del corte del {shortDate(st.cut)} {st.overdue ? "(ya venció)" : `(vence el ${shortDate(st.due)})`}
             </span>
             <input name="statement" type="number" inputMode="decimal" min="0" step="0.01" defaultValue={st.remaining || ""} placeholder="0.00" className="field" />
             <span className="text-xs text-ink-2">Es el pago para no generar intereses. Lo demás se paga en el siguiente corte.</span>
+          </label>
+        ) : (
+          <label className="flex flex-col gap-1 text-sm">
+            <span className="text-ink-2">
+              De eso, lo que vas a pagar el {shortDate(status.cycleDue)} (corte del {shortDate(status.nextCut)})
+            </span>
+            <input name="next" type="number" inputMode="decimal" min="0" step="0.01" defaultValue={status.laterAdjust > 0 ? status.cycleOwed : ""} placeholder="Todo" className="field" />
+            <span className="text-xs text-ink-2">
+              Lo que te dice tu banco que pagues este mes. Lo demás lo cuento para el pago siguiente. Déjalo vacío si es todo.
+            </span>
           </label>
         )}
         <button className="btn">Guardar deuda</button>

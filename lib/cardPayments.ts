@@ -29,14 +29,16 @@ function keysOf(c: Card): string[] {
 
 const VERB = "(?:pague|abone|liquide|deposite|pago|abono)";
 // Palabras que pueden ir entre el verbo y la tarjeta: "pagué el total de mi tarjeta nu".
-const FILL = "(?:(?:a|al|de|del|la|el|mi|lo|que|debo|total|todo|saldo|minimo|tarjeta)\\s+){0,5}";
+const FILL = "(?:(?:a|al|de|del|la|el|mi|lo|que|debo|total|todo|saldo|minimo|tarjeta|credito)\\s+){0,5}";
 const AMOUNT = "\\$?\\s?[\\d.,]+\\s*(?:mil|k)?\\s*(?:pesos\\s+)?";
+// "pagué 850 a la de crédito de didi", "abono 500 a mi tarjeta de la nu"
+const TO_CARD = "(?:a|al)\\s+(?:(?:la|mi|el|de|del|tarjeta|credito)\\s+){0,5}";
 
 /** `k` ya es un patrón (usa escapeRe para texto literal). */
 function mentions(norm: string, k: string): boolean {
   return (
     new RegExp(`\\b${VERB}\\s+${FILL}${k}\\b`).test(norm) ||
-    new RegExp(`\\b${VERB}\\s+${AMOUNT}(?:a|al)\\s+(?:la\\s+|mi\\s+)?(?:tarjeta\\s+)?(?:de\\s+)?${k}\\b`).test(norm)
+    new RegExp(`\\b${VERB}\\s+${AMOUNT}${TO_CARD}${k}\\b`).test(norm)
   );
 }
 

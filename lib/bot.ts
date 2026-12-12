@@ -31,7 +31,7 @@ import {
   updateExpense,
 } from "./db";
 import { addDays, formatMoney, monthLabel, monthStart, nextMonthStart, todayISO, weekStart } from "./dates";
-import { detectIncome, type LeftToSpend } from "./income";
+import { detectIncome, type LeftToSpend, type ParsedIncome } from "./income";
 import { ingestText, saveParsed } from "./ingest";
 import { computeLeft } from "./queda";
 import { loadSubscriptions } from "./subs";
@@ -257,6 +257,8 @@ export function cardBlock(s: CardStatus): string {
   }
   lines.push(`Gastado desde el corte: ${formatMoney(s.cycleSpent - s.cycleAdjust)}. Próximo corte ${shortDate(s.nextCut)} (${inDays(s.daysToCut)})`);
   if (s.cycleAdjust > 0) lines.push(`Más ${formatMoney(s.cycleAdjust)} que ya debías`);
+  if (!s.statement || s.statement.amount <= 0) lines.push(`Para el pago del ${shortDate(s.cycleDue)} llevas ${formatMoney(s.cycleOwed)}`);
+  if (s.laterAdjust > 0) lines.push(`Y ${formatMoney(s.laterAdjust)} para pagos siguientes`);
   if (s.msiNextCut > 0) lines.push(`Ese corte trae ${formatMoney(s.msiNextCut)} de MSI`);
   for (const p of s.msiActive) {
     lines.push(
@@ -520,12 +522,31 @@ async function handleText(chatId: number, text: string, source: "telegram" | "vo
   }
   // "me pagaron 9,500" es un ingreso, no un gasto.
   const income = detectIncome(text, todayISO());
-  if (income) {
-    const saved = await insertIncome({ ...income, received_on: income.date, raw_text: text, source });
-    const left = await computeLeft();
-    return sendMessage(chatId, `${incomeLine(saved)}\n\n${left ? leftText(left) : ""}`.trim(), incomeKeyboard(saved));
+  if (income) return saveIncome(chatId, income, text, source);
+
+  // Lo demás lo interpreta Gemini: gastos, y también ingresos o pagos de tarjeta dichos de otra forma.
+  const result = await ingestText(text, source);
+  for (const i of result.incomes) await saveIncome(chatId, i, text, source);
+  for (const p of result.cardPayments) {
+    const card = resolveCreditCard(cards, p.card);
+    if (card) await registerCardPayment(chatId, card.id, p.amount, p.date, text, source);
+    else await sendMessage(chatId, "¿A qué tarjeta le pagaste?", chooseCardKeyboard(cards, p.amount, p.date));
   }
-  return replySaved(chatId, await ingestText(text, source));
+  if (result.saved.length === 0 && (result.incomes.length > 0 || result.cardPayments.length > 0)) return;
+  return replySaved(chatId, result);
+}
+
+/** Tarjeta de crédito por su nombre exacto; si no dijo cuál y solo hay una, esa. */
+function resolveCreditCard(cards: Card[], name: string | null): Card | null {
+  const credit = cards.filter((c) => c.kind === "credito");
+  return credit.find((c) => c.name === name) ?? (credit.length === 1 ? credit[0] : null);
+}
+
+async function saveIncome(chatId: number, income: ParsedIncome, text: string, source: string) {
+  const { date, ...rest } = income;
+  const saved = await insertIncome({ ...rest, received_on: date, raw_text: text, source });
+  const left = await computeLeft();
+  return sendMessage(chatId, `${incomeLine(saved)}\n\n${left ? leftText(left) : ""}`.trim(), incomeKeyboard(saved));
 }
 
 function incomeLine(i: Income): string {
@@ -576,11 +597,18 @@ async function quedaSummary(): Promise<string> {
 }
 
 /** Responde con cada gasto guardado, sus botones y el aviso de presupuesto. */
-async function replySaved(chatId: number, { saved, cats, cards, askMsi }: Awaited<ReturnType<typeof saveParsed>>) {
+async function replySaved(
+  chatId: number,
+  { saved, cats, cards, askMsi, engine }: Awaited<ReturnType<typeof saveParsed>> & { engine?: "gemini" | "reglas" },
+) {
   if (saved.length === 0) {
+    const why =
+      engine === "reglas" && process.env.GOOGLE_GENERATIVE_AI_API_KEY
+        ? "La IA no respondió (puede que se haya acabado la cuota gratis de Gemini por hoy) y sin ella no entendí tu mensaje."
+        : "No entendí qué movimiento de dinero es.";
     return sendMessage(
       chatId,
-      "No encontré ningún gasto en tu mensaje. Por ejemplo: <i>gasté 150 en tacos en efectivo</i>\nSi es un ingreso: <i>me pagaron 500</i>\nSi es un pago de tarjeta: <i>pagué la nu 3,400</i>",
+      `${why} Prueba así:\nGasto: <i>gasté 150 en tacos en efectivo</i>\nIngreso: <i>me pagaron 500</i>\nPago de tarjeta: <i>pagué la nu 3,400</i>`,
     );
   }
   for (const e of saved) {
